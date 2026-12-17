@@ -327,6 +327,10 @@ const games0 = await games();
 const open0 = await page.locator('li[data-id="s:basketball"]').getAttribute("aria-expanded");
 await page.locator('li[data-id="s:basketball"] > .cl-tv__n .cl-tv__lb').click();
 await boardHas(NBA_ONLY);
+// The count alone was not enough: CI (1.2.17) read one panel with no names
+// in it while the board re-filtered, and this check printed an empty list.
+// Wait for the game itself; if it never comes this throws, loudly.
+await page.waitForFunction(() => [...document.querySelectorAll(".cl-game__name")].map((e) => e.textContent).join() === "Heat,Knicks", null, { timeout: 10_000 });
 const hoops = await page.locator(".cl-game__name").allTextContents();
 check(
   "a sport label selects it: aria-selected, navy, and the board narrows to that sport's leagues",
