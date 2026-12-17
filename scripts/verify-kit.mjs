@@ -1822,6 +1822,83 @@ const dimmedText = () =>
   const byBack = await settingsOver("back");
   check("  and the mouse's Back closes Settings, not the draw under it", byBack.opened && byBack.closed && byBack.draw, JSON.stringify(byBack));
   await ctx6.close();
+
+  // Darts: TheSportsDB's PDC day as the same tournament card, followed and
+  // opened. Its own context for the same clock reason as the tennis draw,
+  // pinned to the evening session of the saved Day 7 (12:30 and 19:00 GMT,
+  // four results and four to come). thesportsdb.com is STUBBED; ESPN answers
+  // empty and any ask it gets for darts is recorded, since there must be none.
+  const ctx7 = await browser.newContext({ viewport: { width: W, height: H }, timezoneId: "UTC" });
+  const darts = readFileSync(join(SRC, "features/sports/fixtures/pdc-darts-day-2026-12-17.json"), "utf8");
+  const espnAsks = [];
+  const tsdbAsks = [];
+  await ctx7.route((u) => !["localhost", "127.0.0.1"].includes(u.hostname) && !/site\.api\.espn\.com|thesportsdb\.com/.test(u.hostname), (r) => r.abort());
+  await ctx7.route(/site\.api\.espn\.com/, (r) => {
+    espnAsks.push(r.request().url());
+    return r.fulfill({ status: 200, contentType: "application/json", body: '{"events":[]}' });
+  });
+  await ctx7.route(/thesportsdb\.com/, (r) => {
+    const url = r.request().url();
+    if (/eventsday/.test(url)) tsdbAsks.push(url);
+    return r.fulfill({
+      status: 200,
+      contentType: "application/json",
+      headers: { "access-control-allow-origin": "*" },
+      body: /[?&]d=2026-12-17(&|$)/.test(url) ? darts : '{"events":null}',
+    });
+  });
+  await ctx7.clock.setFixedTime(new Date("2026-12-17T20:00:00Z"));
+  const p7 = await ctx7.newPage();
+  p7.on("pageerror", (e) => errors.push(String(e)));
+  await p7.addInitScript(init);
+  await p7.addInitScript(() =>
+    localStorage.setItem("blammytv.sports-follows", JSON.stringify({ v: 1, data: { leagues: ["darts/pdc"], teams: [], conferences: [] } })),
+  );
+  await p7.goto(APP, { waitUntil: "domcontentloaded" });
+  await p7.waitForSelector('[data-dest="sports"]', { timeout: 60_000 });
+  await goTo(p7, "sports");
+  await p7.locator(".tourncard").first().waitFor({ timeout: 15_000 }).catch(() => {});
+  const dartsCard = await p7.evaluate(() => {
+    const cards = [...document.querySelectorAll(".tourncard")];
+    const c = cards[0];
+    return {
+      n: cards.length,
+      title: c?.querySelector(".tourncard__title")?.textContent,
+      count: c?.querySelector(".tourncard__count")?.textContent,
+      status: c?.querySelector(".upcard__time")?.textContent,
+      league: c?.querySelector(".upcard__league")?.textContent,
+    };
+  });
+  check(
+    "darts: following PDC shows the day as one tournament card with its match count",
+    dartsCard.n === 1 && dartsCard.title === "Paddy Power World Darts Championship Day 7" && dartsCard.count === "8 matches" && dartsCard.league === "PDC",
+    JSON.stringify(dartsCard),
+  );
+  check(
+    "  mid-session it reads In Session, never a count of matches on",
+    dartsCard.status === "In Session",
+    JSON.stringify(dartsCard.status),
+  );
+  check(
+    "  and the schedule came from TheSportsDB, never ESPN",
+    tsdbAsks.length > 0 && tsdbAsks.every((u) => /eventsday\.php\?d=\d{4}-\d{2}-\d{2}&s=Darts$/.test(u)) && !espnAsks.some((u) => /darts/.test(u)),
+    JSON.stringify({ tsdb: tsdbAsks.length, espn: espnAsks.filter((u) => /darts/.test(u)) }),
+  );
+  await p7.locator(".tourncard").first().click();
+  await p7.locator(".tourndraw").waitFor({ timeout: 8000 }).catch(() => {});
+  await p7.waitForTimeout(600);
+  const dartsDraw = await p7.evaluate(() => ({
+    headings: [...document.querySelectorAll(".tourndraw__heading")].map((h) => h.textContent),
+    cards: document.querySelectorAll(".tourndraw .upcard").length,
+    names: [...document.querySelectorAll(".tourndraw .upcard")].map((c) => c.textContent).join("|"),
+    chips: document.querySelectorAll(".tourndraw__draws").length,
+  }));
+  check(
+    "  opened, it lists the four results and the four still to play, with no draw chips",
+    dartsDraw.cards === 8 && dartsDraw.headings.join(",") === "Upcoming4,Results4" && dartsDraw.chips === 0 && /Suljovic/.test(dartsDraw.names) && /Krohne/.test(dartsDraw.names),
+    JSON.stringify(dartsDraw.headings) + ` cards ${dartsDraw.cards}`,
+  );
+  await ctx7.close();
 }
 
 // ================================================================== Screens

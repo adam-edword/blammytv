@@ -2,6 +2,16 @@
 
 What's new in the BlammyTV desktop app, newest first.
 
+## 1.2.17: Darts in Sports
+
+- **Follow PDC darts in Sports.** Search Darts or PDC in the Leagues list.
+  Each day of a tournament is one card, and opening it lists the day's
+  matches with their session times and, once played, the score in each set.
+- Scores come in after a match finishes, not during it. The day shows In
+  Session while a session is on.
+- Surnames like "van Duijvenbode" and "de Minaur" stay whole on match cards,
+  in tennis too.
+
 ## 1.2.16: Bubbles with depth
 
 - **Frutiger Aero's bubbles sit at three distances.** The far ones are

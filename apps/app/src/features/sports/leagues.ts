@@ -11,9 +11,15 @@ import catalog from "./leagues.json";
  * ones typed here and hoped for.
  *
  * The limit is worth saying plainly: this is what our SCHEDULE SOURCE
- * covers, which is not every sport that exists. Darts, snooker and netball
- * are not missing because nobody thought of them; they are missing because
- * nothing here can tell you when they are on.
+ * covers, which is not every sport that exists. Snooker and netball are not
+ * missing because nobody thought of them; they are missing because nothing
+ * here can tell you when they are on.
+ *
+ * DARTS IS THE EXCEPTION, and it is not ESPN's: ESPN has no darts. It comes
+ * from TheSportsDB (tsdb.ts) and is listed in EXTRA_SPORTS below, which is
+ * joined on here rather than written into leagues.json because that file is
+ * regenerated from ESPN and a row typed into it would be wiped by the next
+ * harvest. A path under `darts/` is routed to tsdb.ts by fetchLeague.
  */
 
 export interface CatalogLeague {
@@ -65,7 +71,26 @@ const ALIASES: Record<string, string> = {
   soccer: "soccer futbol futbol",
 };
 
-export const SPORTS: CatalogSport[] = catalog.sports.map((s) => ({
+/**
+ * Sports that are not ESPN's, joined onto the generated catalog (see the
+ * header). Last, since the catalog lists biggest sports first.
+ */
+const EXTRA_SPORTS: CatalogSport[] = [
+  {
+    key: "darts",
+    name: "Darts",
+    leagues: [
+      {
+        path: "darts/pdc",
+        label: "PDC",
+        name: "PDC Darts",
+        logo: "https://r2.thesportsdb.com/images/media/league/badge/isf07m1555602216.png",
+      },
+    ],
+  },
+];
+
+export const SPORTS: CatalogSport[] = [...catalog.sports, ...EXTRA_SPORTS].map((s) => ({
   ...s,
   name: SPORT_NAMES[s.key] ?? s.name,
 }));

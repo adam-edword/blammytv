@@ -23,6 +23,14 @@ describe("splitName", () => {
     });
   });
 
+  it("keeps a surname's particle with it, never taking the first word", () => {
+    expect(splitName("Dirk van Duijvenbode")).toEqual({ first: "Dirk", last: "van Duijvenbode" });
+    expect(splitName("Mike De Decker")).toEqual({ first: "Mike", last: "De Decker" });
+    expect(splitName("Botic van de Zandschulp")).toEqual({ first: "Botic", last: "van de Zandschulp" });
+    expect(splitName("Juan Martin del Potro")).toEqual({ first: "Juan Martin", last: "del Potro" });
+    expect(splitName("De Minaur")).toEqual({ first: "De", last: "Minaur" });
+  });
+
   it("leaves a DOUBLES PAIR whole", () => {
     // Not a person. Taking the last word would caption the card with half
     // a team, and doubles is 37 of 175 matches on a real board.

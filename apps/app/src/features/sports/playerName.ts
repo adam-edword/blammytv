@@ -30,7 +30,16 @@ export function splitName(full: string): PlayerName {
    * edge one.
    */
   if (name.includes("/")) return { last: name };
-  const cut = name.lastIndexOf(" ");
-  if (cut <= 0) return { last: name };
-  return { first: name.slice(0, cut), last: name.slice(cut + 1) };
+  const words = name.split(/\s+/);
+  if (words.length < 2) return { last: name };
+  // A surname's particle goes with it: "Dirk" over "van Duijvenbode", "Mike"
+  // over "De Decker", "Alex" over "de Minaur". Never the first word, which
+  // is always a given name.
+  let cut = words.length - 1;
+  while (cut > 1 && PARTICLES.has(words[cut - 1].toLowerCase())) cut--;
+  return { first: words.slice(0, cut).join(" "), last: words.slice(cut).join(" ") };
 }
+
+/** Words that belong to the surname after them (Dutch, German, French,
+ * Italian, Spanish, Portuguese). */
+const PARTICLES = new Set(["van", "von", "de", "der", "den", "del", "della", "da", "di", "du", "le", "la", "ten", "ter", "dos", "das"]);

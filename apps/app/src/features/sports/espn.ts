@@ -2,6 +2,7 @@ import { driverCode } from "./driverCode";
 import { league as catalogLeague } from "./leagues";
 import { toRacing, toWeekends, type RawRacing } from "./racing";
 import { golfPath, toGolf, type RawGolf } from "./golf";
+import { dartsPath, fetchDartsDay } from "./tsdb";
 import { isTournament } from "./model";
 import type { Competitor, Fixture, Game, GameState, Tournament } from "./model";
 import { formatClock } from "../../lib/time";
@@ -386,6 +387,10 @@ export async function fetchLeague(
     withinDays?: number;
   } = {},
 ): Promise<Game[]> {
+  // Darts is not ESPN's (tsdb.ts). It answers for a DATE only: the free key
+  // has no "what is next", so a bare or windowed ask is no darts, not an
+  // ESPN request for a path ESPN does not have.
+  if (dartsPath(path)) return date ? fetchDartsDay(date, signal) : [];
   /**
    * A day, a SEASON, or whatever is next.
    *
