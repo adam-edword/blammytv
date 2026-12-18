@@ -29,10 +29,12 @@
 import { useEffect } from "react";
 import { scrubbedMessage } from "../../lib/errors";
 import { mergeAioProgress, retirePlayed, type Resume, type UpNextCard } from "../aiojf/rules";
-import { readPlayed, type Listed } from "../aiojf/sync";
+import { readPlayed, sendQueued, type Listed } from "../aiojf/sync";
 import { loadJfWatched, replaceJfWatched } from "../stream/watched";
 import { isFinished, loadWatching, onWatchingCleared, replaceWatching, type WatchEntry } from "../stream/watching";
 import { forgetPaused } from "../trakt/sync";
+import { loadUncleared, noteUncleared, retryUncleared, unclearedKey } from "../stream/uncleared";
+import { playedSettled } from "../aiojf/store";
 import { TRAKT_SYNCED } from "../trakt/store";
 import { jfCall, readSignIn } from "./account";
 import { rememberJfIds } from "./idmap";
@@ -40,7 +42,7 @@ import { titleKey } from "./ids";
 import type { JfItem } from "./items";
 import { playedFrom, resumeFrom, resumeKey, undecoded, upNextFrom } from "./rules";
 import { readSeries, seriesKeyOf, unreadSeries } from "./series";
-import { forgetCount, forgetJf, JF_CHANGED, JF_SYNCED, loadJf, loadJfConn, saveJf, type JfConn } from "./store";
+import { dropFromJfQueue, forgetCount, forgetJf, JF_CHANGED, JF_SYNCED, loadJf, loadJfConn, saveJf, type JfConn } from "./store";
 
 export interface SyncResult {
   ok: boolean;
@@ -106,6 +108,15 @@ async function pass(): Promise<SyncResult> {
     problem ??= code === 401 ? "Signed out of Jellyfin" : `Jellyfin answered ${code} for ${what}`;
   };
   try {
+    // 0. Played marks a finished watch could not send go first, so the lists
+    // below already include them (report.ts).
+    const queue = loadJf().playedQueue ?? [];
+    if (queue.length) {
+      const sent = await sendQueued(queue, (id) => jfCall("POST", `/UserPlayedItems/${id}`, { query: { userId: conn.userId } }));
+      if (gone()) return overtaken;
+      dropFromJfQueue(sent);
+    }
+
     // 1. The lists. Next Up passes EnableResumable=false: an episode you are
     // part way through is Continue Watching's, and the server lists it here
     // too (it is a flag, default true).
@@ -165,10 +176,19 @@ async function pass(): Promise<SyncResult> {
         }),
       );
       points = r.points;
+      // Cleared here, and the clear did not land yet: retried, and kept off
+      // the list, even when the retry lands, since this list was read before
+      // it (stream/uncleared.ts).
+      const held = new Set(loadUncleared());
+      await retryUncleared("jf", new Set(Object.keys(r.jids)), async (id, ep) => {
+        const jid = r.jids[resumeKey(id, ep || undefined)];
+        return !!jid && (await clearJf(jid));
+      });
+      if (gone()) return overtaken;
       const now = loadWatching();
       const next = mergeAioProgress(
         now,
-        r.points.map((p) => ({ ...p, from: "jf" as const })),
+        r.points.filter((p) => !held.has(unclearedKey("jf", p.id, p.episodeId))).map((p) => ({ ...p, from: "jf" as const })),
       );
       if (JSON.stringify(next) !== JSON.stringify(now)) {
         replaceWatching(next);
@@ -286,13 +306,22 @@ export async function forgetResume(gone: readonly WatchEntry[]): Promise<void> {
   const played = loadJfWatched();
   const playedThere = (e: WatchEntry) =>
     e.episodeId ? (played.episodes[e.id] ?? []).includes(e.episodeId) : played.films.includes(e.id);
+  const failed: string[] = [];
   for (const e of gone) {
     const jid = jids[resumeKey(e.id, e.episodeId)];
     if (!jid || !e.posSec || isFinished(e) || playedThere(e)) continue;
-    await jfCall("POST", `/UserItems/${jid}/UserData`, {
-      body: { PlaybackPositionTicks: 0, Played: false },
-    }).catch(() => null);
+    if (!(await clearJf(jid))) failed.push(unclearedKey("jf", e.id, e.episodeId));
   }
+  // One the server did not take stays off Continue Watching until a sync clears it.
+  noteUncleared(failed);
+}
+
+/** Reset one item's position. Whether the server took it. */
+async function clearJf(jid: string): Promise<boolean> {
+  const r = await jfCall("POST", `/UserItems/${jid}/UserData`, {
+    body: { PlaybackPositionTicks: 0, Played: false },
+  }).catch(() => null);
+  return !!r && playedSettled(r.status);
 }
 
 /** How long away before coming back syncs again. */

@@ -19,7 +19,8 @@ import { tauriMpvStatus } from "../../lib/tauri";
 import { isFinished, loadWatching } from "../stream/watching";
 import { jfCall } from "./account";
 import { mediaSourceOf, reportBody } from "./rules";
-import { forgetCount, loadJfConn } from "./store";
+import { playedSettled } from "../aiojf/store";
+import { forgetCount, loadJfConn, queueJfPlayed } from "./store";
 import { noteResumeJid } from "./sync";
 import { jfItemIdFor, playSessionOf } from "./vod";
 
@@ -86,7 +87,7 @@ export function useJfReport(t: JfReportTarget | null): void {
         pos,
         paused,
       );
-      await jfCall("POST", PATH[action], { body }).catch(() => null);
+      return jfCall("POST", PATH[action], { body }).catch(() => null);
     };
 
     const tick = async () => {
@@ -100,7 +101,12 @@ export function useJfReport(t: JfReportTarget | null): void {
         // Past BlammyTV's own line: the stop goes with the real position and
         // the session is over, so nothing later can contradict it.
         done = true;
-        return void (await send("stop", cur.pos));
+        // A stop that did not land leaves the server on its resume point, and
+        // the next sync would take that over the finished card: queue the
+        // played mark for it (aiojf/report.ts `markPlayed`).
+        const r = await send("stop", cur.pos);
+        if (!r || !playedSettled(r.status)) queueJfPlayed(jid!);
+        return;
       }
       if (!started) {
         started = true;

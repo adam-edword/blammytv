@@ -149,6 +149,9 @@ export const KEY_GROUPS = {
     "mal",
     "aiojf",
     "aiojfQueue",
+    // Cards cleared here whose clear did not reach AIOStreams, Jellyfin or
+    // Trakt yet (stream/uncleared.ts): tied to those accounts.
+    "unclearedCards",
     // A Jellyfin server of your own (plan 027): the sign-in's bookkeeping,
     // where it is and who. The token is in the OS vault, and the address is
     // the one thing in it worth keeping private, so no file carries it.

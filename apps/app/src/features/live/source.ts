@@ -304,11 +304,15 @@ function sameFeed(prior: Prior, now: KeyParts | null, id: string): boolean {
   );
 }
 
-/** A source that failed to build keeps what it held at its last good load:
+/** A source that failed to build, or answered with nothing where it had
+ * channels, keeps what it held at its last good load:
  * its channels, folders and hidden channels, when it was built from this
  * same config. The group still carries its `error`, so every place that says
  * "couldn't load this playlist" still says it. A changed config, or a source
- * that never loaded, gets nothing, as before. doLoad's guide phase reads
+ * that never loaded, gets nothing, as before. An empty answer is a panel that
+ * is not answering properly (a lapsed account, a panel limit), not a playlist
+ * that emptied itself; a FIRST empty load has nothing to keep and stays
+ * empty. doLoad's guide phase reads
  * these channels off the build, so their programmes ride the `had`
  * carry-over like any other source's. */
 function keepIfFailed(
@@ -317,13 +321,17 @@ function keepIfFailed(
   prior: Prior | null,
   now: KeyParts | null,
 ): SourceBuild {
-  if (!b.group.error || !prior || !sameBuild(prior, now, p.id)) return b;
+  if (!prior || !sameBuild(prior, now, p.id)) return b;
   const before = prior.data.groups.find((g) => g.id === p.id);
   if (!before) return b;
   const mine = (c: Channel) => c.id.startsWith(`${p.id}:`);
   const channels = prior.data.channels.filter(mine);
   const hidden = prior.data.hidden?.filter(mine);
   if (channels.length === 0 && !hidden?.length) return b;
+  if (!b.group.error) {
+    if (b.channels.length > 0 || b.hidden?.length) return b;
+    b = { ...b, group: { ...b.group, error: "the playlist answered with no channels" } };
+  }
   console.warn(
     `[live] ${p.name}: failed, keeping its ${channels.length} channels from the last good load`,
   );
@@ -1108,7 +1116,8 @@ async function buildM3uSource(
     const entries = parseM3U(text);
     // A page or an error object with a 200 has no entries and is no playlist:
     // an error, so keepIfFailed keeps what the playlist held. An empty
-    // playlist (`#EXTM3U` and nothing) is not one.
+    // playlist (`#EXTM3U` and nothing) is not one, but keepIfFailed treats
+    // it as a failure when the last load had channels.
     if (entries.length === 0 && !looksLikeM3U(text)) throw new Error("the link didn’t return a playlist");
     console.info(
       `[live] ${p.name}: ${entries.length} M3U entries in ${Math.round(performance.now() - t)}ms`,

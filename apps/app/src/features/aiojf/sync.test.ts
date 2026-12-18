@@ -22,6 +22,7 @@ vi.stubGlobal("localStorage", {
 
 import { readSignIn } from "./account";
 import { loadWatching, replaceWatching } from "../stream/watching";
+import { loadUncleared } from "../stream/uncleared";
 import { forgetResume, PLAYED_MAX, readPlayed, sendQueued, syncAiojf } from "./sync";
 
 describe("sendQueued", () => {
@@ -320,5 +321,81 @@ describe("syncAiojf: an episode finished on another device", () => {
     replaceWatching([{ ...stale, from: "jf" }]);
     await syncAiojf();
     expect(loadWatching()).toEqual([{ ...stale, from: "jf" }]);
+  });
+});
+
+describe("a clear AIOStreams did not take (stream/uncleared.ts)", () => {
+  const BB = "tt0903747";
+  const BASE = "https://aio.example.com/jellyfin";
+  const EP_ID = packEpisode(`${BB}:3:7`) as string;
+  const KEY = `aio|${BB}|${BB}:3:7`;
+  const card = (): WatchEntry => ({
+    id: BB,
+    title: "Breaking Bad",
+    kind: "series",
+    episodeId: `${BB}:3:7`,
+    season: 3,
+    episode: 7,
+    at: 1,
+    posSec: 600,
+    durSec: 2700,
+  });
+  const point: BaseItem = {
+    Id: EP_ID,
+    Type: "Episode",
+    Name: "Ep 7",
+    SeriesId: "",
+    SeriesName: "Breaking Bad",
+    IndexNumber: 7,
+    ParentIndexNumber: 3,
+    UserData: { PlaybackPositionTicks: 600 * 10_000_000, LastPlayedDate: "2026-10-13T12:00:00.0000000Z" },
+  };
+  let clearStatus = 200;
+  let listed: BaseItem[] = [];
+
+  beforeEach(() => {
+    mem.clear();
+    clearStatus = 200;
+    listed = [point];
+    vi.stubGlobal("window", new EventTarget());
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    status.mockReset().mockResolvedValue({ supported: true, connected: true, base: BASE });
+    vi.mocked(readSignIn).mockResolvedValue({ supported: true, connected: true, base: BASE } as never);
+    call.mockReset().mockImplementation(async (m: string, path: string) => {
+      if (m === "POST") return { status: clearStatus, data: {}, reply: { status: clearStatus, body: "" } };
+      const items = path === "/UserItems/Resume" ? listed : [];
+      return { status: 200, data: { Items: items, TotalRecordCount: items.length }, reply: { status: 200, body: "" } };
+    });
+    replaceWatching([card()]);
+  });
+
+  it("a failed clear keeps the card off through the next sync, and a later success empties the set", async () => {
+    clearStatus = 503;
+    await forgetResume([card()]);
+    replaceWatching([]);
+    expect(loadUncleared()).toEqual([KEY]);
+    await syncAiojf();
+    expect(loadWatching()).toEqual([]);
+    expect(loadUncleared()).toEqual([KEY]);
+    // The retry lands: the key goes, and the list read before it does not bring the card back.
+    clearStatus = 200;
+    await syncAiojf();
+    expect(loadUncleared()).toEqual([]);
+    expect(loadWatching()).toEqual([]);
+    expect(call).toHaveBeenCalledWith("POST", `/UserItems/${EP_ID}/UserData`, { body: { PlaybackPositionTicks: 0 } });
+  });
+
+  it("drops the key once the service no longer lists the point", async () => {
+    clearStatus = 503;
+    await forgetResume([card()]);
+    replaceWatching([]);
+    listed = [];
+    await syncAiojf();
+    expect(loadUncleared()).toEqual([]);
+  });
+
+  it("a clear that lands leaves nothing behind", async () => {
+    await forgetResume([card()]);
+    expect(loadUncleared()).toEqual([]);
   });
 });

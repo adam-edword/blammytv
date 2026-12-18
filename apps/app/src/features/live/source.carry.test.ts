@@ -243,6 +243,37 @@ describe("a source that fails keeps its last good channels (LV1)", () => {
     expect(lookupLive()?.channels.map((c) => c.id)).toEqual(["A:1"]);
   });
 
+  it("an empty answer where it had channels is a failure, so they are kept", async () => {
+    const { loadLive, lookupLive } = await import("./source");
+    await loadLive(new Date());
+    await delay(null, 30);
+    expect(lookupLive()?.channels.length).toBe(2);
+    // B's panel answers 200 with no streams at all.
+    fetchLiveStreams.mockImplementation(async (p: TestPlaylist) =>
+      p.id === "A" ? [{ stream_id: 1, name: "chA", category_id: "1" }] : [],
+    );
+    await loadLive(new Date(), undefined, true);
+    await delay(null, 30);
+    const live = lookupLive()!;
+    expect(live.channels.map((c) => c.id).sort()).toEqual(["A:1", "B:2"]);
+    const b = live.groups.find((g) => g.id === "B")!;
+    expect(b.error).toMatch(/no channels/);
+    expect(b.folders).toEqual([{ id: "B:1", name: "News" }]);
+    expect(live.groups.find((g) => g.id === "A")?.error).toBeUndefined();
+  });
+
+  it("a first empty answer has nothing to keep and stays empty, with no error", async () => {
+    fetchLiveStreams.mockImplementation(async (p: TestPlaylist) =>
+      p.id === "A" ? [{ stream_id: 1, name: "chA", category_id: "1" }] : [],
+    );
+    const { loadLive, lookupLive } = await import("./source");
+    await loadLive(new Date());
+    await delay(null, 30);
+    const live = lookupLive()!;
+    expect(live.channels.map((c) => c.id)).toEqual(["A:1"]);
+    expect(live.groups.find((g) => g.id === "B")?.error).toBeUndefined();
+  });
+
   it("a source that never loaded has none, as before", async () => {
     authenticate.mockImplementation(async (p: TestPlaylist) => {
       if (p.id === "B") throw new Error("HTTP 503");

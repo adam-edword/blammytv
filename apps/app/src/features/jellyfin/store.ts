@@ -29,6 +29,9 @@ export interface JfLocal {
    * its resume point is on, as of the last sync: what clearing a card clears
    * on the server. Ids the server gave, no more. */
   resumeJids?: Record<string, string>;
+  /** Jellyfin ids of items finished here whose final stop did not settle,
+   * each posted played at the next sync (`queueJfPlayed`). */
+  playedQueue?: string[];
 }
 
 const KEY = "jellyfin";
@@ -42,6 +45,20 @@ export function saveJf(patch: Partial<JfLocal>): JfLocal {
   const next = { ...loadJf(), ...patch };
   save(KEY, VERSION, next);
   return next;
+}
+
+/** Remember a finished item's played mark for the next sync. Capped, as AIOStreams' queue is. */
+export function queueJfPlayed(jid: string): void {
+  const q = loadJf().playedQueue ?? [];
+  if (q.includes(jid)) return;
+  saveJf({ playedQueue: [...q, jid].slice(-200) });
+}
+
+/** Take out what was sent. Re-read at the time, so a mark queued while those
+ * were on their way stays in. */
+export function dropFromJfQueue(sent: readonly string[]): void {
+  const gone = new Set(sent);
+  saveJf({ playedQueue: (loadJf().playedQueue ?? []).filter((id) => !gone.has(id)) });
 }
 
 /** Said when the sign-in changed (signed in, signed out, or a 401 ended it), so

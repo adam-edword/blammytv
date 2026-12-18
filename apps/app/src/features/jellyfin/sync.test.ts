@@ -16,13 +16,14 @@ vi.mock("./account", () => ({ jfCall: net.call, readSignIn: net.signIn }));
 
 import { BASE, EP1, EP2, EP3, FIX, SEVERANCE, ZZZ, ZZZ_EP, item } from "./fixture";
 import type { JfItem } from "./items";
-import { forgetCount, forgetJf, JF_SYNCED, loadJf, noteSignIn } from "./store";
+import { forgetCount, forgetJf, JF_SYNCED, loadJf, noteSignIn, queueJfPlayed } from "./store";
 import { forgetSeries } from "./series";
 import { forgetResume, noteResumeJid, syncJf } from "./sync";
 import { TRAKT_SYNCED } from "../trakt/store";
 import { loadLedger, loadWatched, loadJfWatched, replaceJfWatched } from "../stream/watched";
 import { save } from "../../lib/storage";
 import { loadWatching, replaceWatching, type WatchEntry } from "../stream/watching";
+import { loadUncleared } from "../stream/uncleared";
 
 const TICKS = 10_000_000;
 const USER = "u1";
@@ -420,5 +421,126 @@ describe("forgetResume", () => {
     replaceJfWatched({ episodes: { [SEV]: [`${SEV}:1:2`] }, films: [] });
     await forgetResume([card()]);
     expect(net.call).not.toHaveBeenCalled();
+  });
+});
+
+describe("a finished watch whose stop did not land (report.ts queues its played mark)", () => {
+  const finished = (): WatchEntry => ({
+    id: SEV,
+    kind: "series",
+    title: "Severance",
+    episodeId: `${SEV}:1:2`,
+    posSec: 295,
+    durSec: 300,
+    at: 1,
+    from: "jf",
+  });
+  // The server kept the 89% the stop never replaced, newer than the card.
+  const stuck = () => withData(item(EP2), { PlaybackPositionTicks: 267 * TICKS, LastPlayedDate: "2026-10-13T12:00:00.0000000Z" });
+  const played = (path: string) => calls(path).filter((c) => c[0] === "POST");
+
+  beforeEach(() => {
+    replaceWatching([finished()]);
+    srv.resume = [stuck()];
+  });
+
+  it("without the queued mark the resume point takes the finished card back", async () => {
+    await syncJf();
+    expect(loadWatching()[0]?.posSec).toBe(267);
+  });
+
+  it("posts the played mark before Resume is read, and the card stays finished", async () => {
+    queueJfPlayed(EP2);
+    net.call.mockImplementation((method: string, path: string, opts?: { query?: Record<string, string> }) => {
+      if (method === "POST" && path === `/UserPlayedItems/${EP2}`) {
+        // The server takes it: no resume point, and the item is played.
+        srv.resume = [];
+        srv.played = [item(EP2)];
+        return Promise.resolve(ok({}));
+      }
+      return serve(method, path, opts);
+    });
+    await syncJf();
+    expect(played(`/UserPlayedItems/${EP2}`)[0][2].query).toEqual({ userId: USER });
+    const order = net.call.mock.calls.map((c) => c[1]);
+    expect(order.indexOf(`/UserPlayedItems/${EP2}`)).toBeLessThan(order.indexOf("/UserItems/Resume"));
+    expect(loadWatching().some((w) => w.posSec === 267)).toBe(false);
+    expect(loadJf().playedQueue).toEqual([]);
+  });
+
+  it("keeps the mark queued while the server answers 5xx, and sends it again next sync", async () => {
+    queueJfPlayed(EP2);
+    net.call.mockImplementation((method: string, path: string, opts?: { query?: Record<string, string> }) =>
+      method === "POST" && path === `/UserPlayedItems/${EP2}` ? Promise.resolve(notOk(503)) : serve(method, path, opts),
+    );
+    await syncJf();
+    expect(loadJf().playedQueue).toEqual([EP2]);
+    await syncJf();
+    expect(played(`/UserPlayedItems/${EP2}`).length).toBe(2);
+  });
+});
+
+describe("a clear the server did not take (stream/uncleared.ts)", () => {
+  const card = (): WatchEntry => ({
+    id: SEV,
+    kind: "series",
+    title: "Severance",
+    episodeId: `${SEV}:1:2`,
+    posSec: 90,
+    durSec: 300,
+    at: 1,
+    from: "jf",
+  });
+  const KEY = `jf|${SEV}|${SEV}:1:2`;
+  const point = () => withData(item(EP2), { PlaybackPositionTicks: 90 * TICKS, LastPlayedDate: "2026-10-13T12:00:00.0000000Z" });
+  let clearStatus = 200;
+
+  beforeEach(() => {
+    clearStatus = 200;
+    net.call.mockImplementation((method: string, path: string, opts?: { query?: Record<string, string> }) =>
+      method === "POST" && path === `/UserItems/${EP2}/UserData` ? Promise.resolve(notOk(clearStatus)) : serve(method, path, opts),
+    );
+  });
+
+  it("a failed clear keeps the card off through the next sync, and a later success empties the set", async () => {
+    srv.resume = [point()];
+    await syncJf();
+    expect(loadWatching()).toHaveLength(1);
+    replaceWatching([]);
+    clearStatus = 503;
+    await forgetResume([card()]);
+    expect(loadUncleared()).toEqual([KEY]);
+    // The server still lists the point: it must not bring the card back.
+    await syncJf();
+    expect(loadWatching()).toEqual([]);
+    expect(loadUncleared()).toEqual([KEY]);
+    // The retry lands: the key goes, and this pass's stale list does not bring it back either.
+    clearStatus = 200;
+    await syncJf();
+    expect(loadUncleared()).toEqual([]);
+    expect(loadWatching()).toEqual([]);
+  });
+
+  it("drops the key once the server no longer lists the point", async () => {
+    srv.resume = [point()];
+    await syncJf();
+    replaceWatching([]);
+    clearStatus = 503;
+    await forgetResume([card()]);
+    srv.resume = [];
+    await syncJf();
+    expect(loadUncleared()).toEqual([]);
+  });
+
+  it("a card played again since is not wiped by the retry", async () => {
+    srv.resume = [point()];
+    await syncJf();
+    clearStatus = 503;
+    await forgetResume([card()]);
+    clearStatus = 200;
+    replaceWatching([{ ...card(), at: Date.now() }]);
+    await syncJf();
+    expect(loadUncleared()).toEqual([]);
+    expect(calls(`/UserItems/${EP2}/UserData`).filter((c) => c[2].body.PlaybackPositionTicks === 0)).toHaveLength(1);
   });
 });

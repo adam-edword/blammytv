@@ -16,6 +16,7 @@ import { loadLists, removeFromList, addEntries, ensureTraktList, TRAKT_LIST, TRA
 import type { ListEntry } from "../stream/myList";
 import { loadLedger, replaceLedger } from "../stream/watched";
 import { loadWatching, onWatchingCleared, replaceWatching, retiredFromContinue } from "../stream/watching";
+import { loadUncleared, noteUncleared, retryUncleared, unclearedKey } from "../stream/uncleared";
 import { traktJson, traktStatus } from "./client";
 import { historyToPush, ledgerFromTrakt, moviesFromTrakt, withQueued, type HistoryBody, type WatchedMovie, type WatchedShow } from "./history";
 import { imdbOf, type TraktIds } from "./ids";
@@ -94,6 +95,11 @@ async function pass(): Promise<SyncResult> {
       dropFromQueue(sent);
     }
 
+    // Clears that did not reach Trakt go next, so the paused list read below
+    // no longer has them (stream/uncleared.ts).
+    await retryPausedClears();
+    if (gone()) return overtaken;
+
     const acts = await traktJson<Record<string, unknown>>("GET", "/sync/last_activities");
     if (gone()) return overtaken;
     if (acts.status === 401 || !acts.data) return fail(acts.status === 401 ? "Signed out of Trakt" : `Trakt answered ${acts.status}`);
@@ -135,7 +141,13 @@ async function pass(): Promise<SyncResult> {
       const pb = await traktJson<Playback[]>("GET", "/sync/playback?extended=full");
       if (gone()) return overtaken;
       if (pb.data) {
-        replaceWatching(mergeProgress(loadWatching(), pb.data));
+        // A title whose clear is still waiting on Trakt stays off the list.
+        const held = new Set(loadUncleared());
+        const open = pb.data.filter((p) => {
+          const id = pausedTitle(p);
+          return !id || !held.has(unclearedKey("trakt", id));
+        });
+        replaceWatching(mergeProgress(loadWatching(), open));
         changed = true;
       }
     }
@@ -241,14 +253,46 @@ async function syncWatchlist(gone: () => boolean): Promise<boolean> {
  * has a new id on Trakt the entry has not seen yet. A series' card takes
  * every paused episode of it.
  */
-export async function forgetPaused(gone: readonly { id: string }[]): Promise<void> {
+export async function forgetPaused(gone: readonly { id: string }[]): Promise<string[]> {
   const ids = new Set(gone.map((e) => e.id).filter((id) => imdbOf(id)));
-  if (!ids.size || !(await traktStatus()).connected) return;
-  const pb = await traktJson<Playback[]>("GET", "/sync/playback");
-  for (const p of pb.data ?? []) {
-    const imdb = p.type === "episode" ? p.show?.ids.imdb : p.movie?.ids.imdb;
-    if (imdb && ids.has(imdb)) await traktJson("DELETE", `/sync/playback/${p.id}`);
+  if (!ids.size || !(await traktStatus()).connected) return [];
+  return clearPaused(ids);
+}
+
+/** The title a paused position is on, as this app's id. */
+const pausedTitle = (p: Playback): string | undefined => {
+  const imdb = p.type === "episode" ? p.show?.ids.imdb : p.movie?.ids.imdb;
+  return imdb ? (imdbOf(imdb) ?? undefined) : undefined;
+};
+
+/** Delete the paused positions of these titles. Answers the titles it could
+ * not clear: Trakt would not list them, or would not delete one (a 404 is
+ * already gone). */
+async function clearPaused(ids: ReadonlySet<string>): Promise<string[]> {
+  const failed = new Set<string>();
+  try {
+    const pb = await traktJson<Playback[]>("GET", "/sync/playback");
+    if (!pb.data) return [...ids];
+    for (const p of pb.data) {
+      const id = pausedTitle(p);
+      if (!id || !ids.has(id)) continue;
+      const r = await traktJson("DELETE", `/sync/playback/${p.id}`);
+      if (r.status >= 300 && r.status !== 404) failed.add(id);
+    }
+  } catch {
+    return [...ids];
   }
+  return [...failed];
+}
+
+/** A clear that did not reach Trakt is retried here, before the merge reads
+ * its paused list (stream/uncleared.ts). */
+async function retryPausedClears(): Promise<void> {
+  if (!loadUncleared().some((k) => k.startsWith("trakt|"))) return;
+  const pb = await traktJson<Playback[]>("GET", "/sync/playback");
+  if (!pb.data) return;
+  const listed = new Set(pb.data.map(pausedTitle).filter((id): id is string => !!id));
+  await retryUncleared("trakt", listed, async (id) => (await clearPaused(new Set([id]))).length === 0);
 }
 
 /** How long away before coming back syncs again. */
@@ -274,7 +318,10 @@ export function useTraktSync(): void {
       soon = window.setTimeout(() => void syncTrakt(), SOON_MS);
     };
     // A card cleared here: its paused position goes on Trakt too.
-    const offCleared = onWatchingCleared((gone) => void forgetPaused(gone).catch(() => {}));
+    // One that fails is kept, so the merge does not bring the card back.
+    const offCleared = onWatchingCleared(
+      (gone) => void forgetPaused(gone).then((f) => noteUncleared(f.map((id) => unclearedKey("trakt", id)))).catch(() => {}),
+    );
     window.addEventListener("focus", onFocus);
     window.addEventListener(TRAKT_LIST_CHANGED, onList);
     return () => {

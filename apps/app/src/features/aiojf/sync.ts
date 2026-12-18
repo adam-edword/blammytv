@@ -24,6 +24,7 @@ import { useEffect } from "react";
 import { isFinished, loadWatching, onWatchingCleared, replaceWatching, type WatchEntry } from "../stream/watching";
 import { loadAioWatched, replaceAioWatched } from "../stream/watched";
 import { forgetPaused } from "../trakt/sync";
+import { loadUncleared, noteUncleared, retryUncleared, unclearedKey } from "../stream/uncleared";
 import { TRAKT_SYNCED } from "../trakt/store";
 import { scrubbedMessage } from "../../lib/errors";
 import { aioCall, readSignIn } from "./account";
@@ -178,8 +179,20 @@ async function pass(): Promise<SyncResult> {
       points = resumeFrom(resume.items, Date.now());
       resumed = points.length;
       skipped += undecoded(resume.items);
+      // Cleared here, and the clear did not land yet: retried, and kept off
+      // the list, even when the retry lands, since this list was read before
+      // it (stream/uncleared.ts).
+      const held = new Set(loadUncleared());
+      await retryUncleared("aio", new Set(points.map((p) => `${p.id}|${p.episodeId ?? ""}`)), async (id, ep) => {
+        const p = points?.find((x) => x.id === id && (x.episodeId ?? "") === ep);
+        return !!p && (await clearOne(p, status.base)) !== false;
+      });
+      if (gone()) return overtaken;
       const now = loadWatching();
-      const next = mergeAioProgress(now, points);
+      const next = mergeAioProgress(
+        now,
+        points.filter((p) => !held.has(unclearedKey("aio", p.id, p.episodeId))),
+      );
       if (JSON.stringify(next) !== JSON.stringify(now)) {
         replaceWatching(next);
         watchingChanged = true;
@@ -312,18 +325,26 @@ export async function forgetResume(gone: readonly WatchEntry[]): Promise<void> {
   if (!open.length) return;
   const status = await aiojfStatus();
   if (!status.connected) return;
-  for (const e of open) {
-    const id = packedFor(
-      {
-        itemId: e.id,
-        kind: e.episodeId || e.kind === "series" ? "series" : "movie",
-        episodeId: e.episodeId,
-        season: e.season,
-      },
-      status.base,
-    );
-    if (id) await aioCall("POST", `/UserItems/${id}/UserData`, { body: { PlaybackPositionTicks: 0 } }).catch(() => null);
-  }
+  const failed: string[] = [];
+  for (const e of open) if ((await clearOne(e, status.base)) === false) failed.push(unclearedKey("aio", e.id, e.episodeId));
+  // One AIOStreams did not take stays off Continue Watching until a sync clears it.
+  noteUncleared(failed);
+}
+
+/** Post position 0 for one card. False when AIOStreams did not take it (no
+ * answer, or an answer that is not "done" or "never will"); null when the id
+ * cannot be packed, so there is nothing to clear. */
+async function clearOne(
+  e: Pick<WatchEntry, "id" | "kind" | "episodeId" | "season">,
+  base: string | undefined,
+): Promise<boolean | null> {
+  const id = packedFor(
+    { itemId: e.id, kind: e.episodeId || e.kind === "series" ? "series" : "movie", episodeId: e.episodeId, season: e.season },
+    base,
+  );
+  if (!id) return null;
+  const r = await aioCall("POST", `/UserItems/${id}/UserData`, { body: { PlaybackPositionTicks: 0 } }).catch(() => null);
+  return !!r && playedSettled(r.status);
 }
 
 /** How long away before coming back syncs again. */
