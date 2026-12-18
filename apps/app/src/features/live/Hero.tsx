@@ -9,6 +9,7 @@ import {
   onShowChannelNumberChange,
 } from "../settings/channelNumber";
 import { progress as epgProgress } from "./epg";
+import { airing } from "./mvTile";
 import type { Channel, Programme } from "./model";
 import { ChannelLogo } from "../../ui/ChannelLogo";
 import { LivePill } from "../../ui/LivePill";
@@ -48,7 +49,7 @@ export function Hero({
   }, []);
 
   const current =
-    programme ?? programmes.find((p) => p.start <= now && now < p.end);
+    programme ?? airing(programmes, now).now ?? undefined;
   const live = !!current && current.start <= now && now < current.end;
   const progress = live ? epgProgress(current.start, current.end, now) : 0;
 

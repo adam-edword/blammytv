@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { lookupLive } from "../live/source";
+import { channelIndex } from "../live/mvGrid";
 import { useLiveData } from "../live/useLiveData";
 import { indexChannels } from "./matcher";
 import type { Catalog, Tunable } from "./matcher";
@@ -26,11 +27,7 @@ import type { Channel, LiveData } from "../live/model";
 export function tunedChannel(id: string): Channel | null {
   const live = lookupLive();
   if (!live) return null;
-  return (
-    live.channels.find((c) => c.id === id) ??
-    live.hidden?.find((c) => c.id === id) ??
-    null
-  );
+  return channelIndex(live).get(id) ?? null;
 }
 
 /**

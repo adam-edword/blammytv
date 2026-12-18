@@ -350,6 +350,9 @@ export function loadPlaylists(): Playlist[] {
   );
 }
 
+/** The enabled playlists' ids, as saved. */
+export const enabledPlaylistIds = (): string[] => loadPlaylists().filter((p) => p.enabled).map((p) => p.id);
+
 /** Whether the playlists are saved as an empty list: the key is there, reads
  * back, is this version and holds []. `loadPlaylists` answers [] for that and
  * also for a key that is absent, unreadable or of another shape, which a

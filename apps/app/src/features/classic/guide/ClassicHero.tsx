@@ -4,6 +4,7 @@ import { ChannelLogo } from "../../../ui/ChannelLogo";
 import { loadClockFormat, onClockFormatChange } from "../../settings/clockFormat";
 import { loadShowChannelNumber, onShowChannelNumberChange } from "../../settings/channelNumber";
 import type { Channel, Programme } from "../../live/model";
+import { airing } from "../../live/mvTile";
 
 /** Now Playing as Classic draws it: a sunken black preview frame with the
  * channel's text beside it, and Classic buttons for Watch, Record and
@@ -51,7 +52,7 @@ export function ClassicHero({
     };
   }, []);
 
-  const current = programme ?? programmes.find((p) => p.start <= now && now < p.end);
+  const current = programme ?? airing(programmes, now).now ?? undefined;
   // The first programme that starts once this one is over.
   const next = useMemo(() => {
     const after = current ? current.end : now;

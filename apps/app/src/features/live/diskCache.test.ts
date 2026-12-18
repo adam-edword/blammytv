@@ -11,24 +11,33 @@ function fakeIndexedDB() {
     createObjectStore: () => undefined,
     close: () => undefined,
     transaction: () => {
-      const tx: { oncomplete?: () => void; error: null } = { error: null };
+      // Complete once every request has been answered, as a real one does:
+      // diskCache chains its puts and gets on each success.
+      const tx: { oncomplete?: () => void; error: null; pending: number } = { error: null, pending: 0 };
+      const request = (run: () => unknown) => {
+        const r: { result?: unknown; onsuccess?: () => void } = {};
+        tx.pending++;
+        later(() => {
+          r.result = run();
+          r.onsuccess?.();
+          if (--tx.pending === 0) later(() => tx.oncomplete?.());
+        });
+        return r;
+      };
+      // A transaction that asked for nothing (a bare delete or clear) completes too.
+      later(() => tx.pending === 0 && tx.oncomplete?.());
       return Object.assign(tx, {
         objectStore: () => ({
-          get: (k: string) => {
-            const r: { result?: unknown; onsuccess?: () => void } = {};
-            later(() => {
-              r.result = structuredClone(data.get(k));
-              r.onsuccess?.();
-              later(() => tx.oncomplete?.());
-            });
-            return r;
-          },
+          get: (k: string) => request(() => structuredClone(data.get(k))),
           put: (v: unknown, k: string) => {
             data.set(k, structuredClone(v));
-            later(() => tx.oncomplete?.());
+            return request(() => undefined);
           },
           delete: (k: string) => {
             data.delete(k);
+          },
+          clear: () => {
+            data.clear();
           },
         }),
       });
@@ -131,5 +140,44 @@ describe("the guide's copy", () => {
     expect((await diskGet(keyOf()))?.at).toBe(5);
     await diskPrune(new Set(["A", "B"]));
     expect(idb.data.has("live")).toBe(true);
+  });
+
+  it("stores a big guide in chunks of channels and reads it back whole, in order, replacing what was there", async () => {
+    const idb = stub();
+    const programmes = new Map(
+      Array.from({ length: 4500 }, (_, i) => [`A:${i}`, [{ title: `T${i}`, start: new Date(i * 1000), end: new Date(i * 1000 + 500) }]] as const),
+    );
+    await diskPut(record({ data: { groups: [], channels: [], programmes } as never }));
+    // 4,500 channels at 2,000 a chunk: three chunk records beside the one that names them.
+    expect([...idb.data.keys()].sort()).toEqual(["live", "live:guide0", "live:guide1", "live:guide2"]);
+    expect((idb.data.get("live") as { data: { programmes: Map<string, unknown> } }).data.programmes.size).toBe(0);
+    const hit = await diskGet(keyOf());
+    expect([...(hit?.data.programmes.keys() ?? [])]).toEqual([...programmes.keys()]);
+    expect(hit?.data.programmes.get("A:4499")?.[0].start).toEqual(new Date(4499 * 1000));
+    // A smaller guide next time leaves no chunk of the old one behind.
+    await diskPut(record({ data: { groups: [], channels: [], programmes: new Map([...programmes].slice(0, 10)) } as never }));
+    expect([...idb.data.keys()].sort()).toEqual(["live", "live:guide0"]);
+    // Pruned, the chunks go with it.
+    await diskPut(record({ ids: ["B"], data: { groups: [], channels: [], programmes } as never }));
+    await diskPrune(new Set(["A"]));
+    expect(idb.data.size).toBe(0);
+  });
+
+  it("reads a record that lost a chunk as a miss", async () => {
+    const idb = stub();
+    const programmes = new Map(Array.from({ length: 2500 }, (_, i) => [`A:${i}`, []] as const));
+    await diskPut(record({ data: { groups: [], channels: [], programmes } as never }));
+    idb.data.delete("live:guide1");
+    expect(await diskGet(keyOf())).toBeNull();
+  });
+
+  it("still reads a record written whole, as every release before this wrote it", async () => {
+    const idb = stub();
+    await diskPut(record());
+    const kept = idb.data.get("live") as { key: string };
+    idb.data.clear();
+    const programmes = new Map([["A:1", []]]);
+    idb.data.set("live", { ...kept, chunks: undefined, data: { groups: [], channels: [], programmes } as never });
+    expect((await diskGet(keyOf()))?.data.programmes.size).toBe(1);
   });
 });

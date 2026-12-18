@@ -179,7 +179,7 @@ export function parseDartsDay(event: RawDartsEvent, now = new Date()): Tournamen
   const preText = (p: Played) =>
     timed(p)
       ? formatClock(startOf(p), loadClockFormat()).replace(/\s/g, "")
-      : day.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+      : day.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 
   const matches: Fixture[] = played
     .map((p, i): Fixture => {

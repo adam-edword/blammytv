@@ -23,12 +23,6 @@ function DialogPortal({
   return <DialogPrimitive.Portal data-slot="dialog-portal" {...props} />
 }
 
-function DialogClose({
-  ...props
-}: React.ComponentProps<typeof DialogPrimitive.Close>) {
-  return <DialogPrimitive.Close data-slot="dialog-close" {...props} />
-}
-
 /* forwardRef, for the React-18 reason button.tsx spells out. Radix's
  * Portal hands its child a ref (Presence uses it to wait for the exit
  * animation), and a plain function component on React 18 drops it: the
@@ -151,7 +145,6 @@ function DialogDescription({
 
 export {
   Dialog,
-  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,

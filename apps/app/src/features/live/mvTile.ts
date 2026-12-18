@@ -210,7 +210,7 @@ export function explainFailure(channel: string, f: FailureFacts): Failure {
 
 /** The programme on at `now`, and the one after it. */
 export function airing(
-  list: Programme[] | undefined,
+  list: readonly Programme[] | undefined,
   now: Date,
 ): { now: Programme | null; next: Programme | null } {
   if (!list?.length) return { now: null, next: null };

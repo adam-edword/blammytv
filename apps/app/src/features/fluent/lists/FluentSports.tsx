@@ -21,7 +21,7 @@ function tabLabel(date: Date): string {
   const n = Math.round((date.getTime() - midnight.getTime()) / (24 * 3600_000));
   if (n === -1) return "Yesterday";
   if (n === 0 || n === 1) return dayLabel(date);
-  return date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+  return date.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
 }
 
 type MoreState = "idle" | "loading" | "error";

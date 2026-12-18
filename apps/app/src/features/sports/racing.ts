@@ -211,7 +211,7 @@ export function sessionClock(start: Date): string {
 
 /** "SAT". Only the upcoming card shows it; the rest are on the day. */
 export function sessionDay(start: Date): string {
-  return start.toLocaleDateString([], { weekday: "short" }).toUpperCase();
+  return start.toLocaleDateString("en-US", { weekday: "short" }).toUpperCase();
 }
 
 /**
@@ -294,7 +294,7 @@ export function toWeekend(
     track: event.circuit?.fullName,
     circuitId: event.circuit?.id,
     date: raceDay
-      .toLocaleDateString([], { month: "short", day: "numeric" })
+      .toLocaleDateString("en-US", { month: "short", day: "numeric" })
       .toUpperCase(),
     sessions,
   };

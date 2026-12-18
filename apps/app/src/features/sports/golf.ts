@@ -197,7 +197,7 @@ function toLeaderboard(
     // Sunday, so a tee time is the wrong grain.
     status:
       state === "pre"
-        ? start.toLocaleDateString(undefined, {
+        ? start.toLocaleDateString("en-US", {
             month: "short",
             day: "numeric",
           })
@@ -234,7 +234,7 @@ function toLeaderboard(
  */
 export function dateRange(start: Date, end?: Date): string {
   const month = (d: Date) =>
-    d.toLocaleDateString(undefined, { month: "short" }).toUpperCase();
+    d.toLocaleDateString("en-US", { month: "short" }).toUpperCase();
   if (!end || start.toDateString() === end.toDateString())
     return `${month(start)} ${start.getDate()}`;
   return month(start) === month(end)

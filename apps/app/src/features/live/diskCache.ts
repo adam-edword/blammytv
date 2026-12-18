@@ -1,5 +1,5 @@
 import { seal } from "../xtvod/disk";
-import type { LiveData } from "./model";
+import type { LiveData, Programme } from "./model";
 
 /**
  * Disk persistence for the live catalog (IndexedDB): lets a fresh app launch
@@ -7,7 +7,8 @@ import type { LiveData } from "./model";
  * while a background refresh replaces it. IDB's structured clone stores the
  * programmes Map and Dates natively (no JSON round-trip of a ~15MB graph).
  *
- * One record, overwritten on every save; the caller's cache key (playlist
+ * One record, overwritten on every save (its guides in chunk records beside
+ * it, see CHUNK, all replaced in one transaction); the caller's cache key (playlist
  * config fingerprint) rides along, so a config change reads as a miss and
  * nothing stale survives a playlist edit. The key holds an Xtream server, user
  * name and password, so the record keeps a SHA-256 of it (xtvod/disk.ts `seal`)
@@ -24,6 +25,12 @@ const DB = "blammytv";
 const STORE = "liveCache";
 const RECORD = "live";
 const DB_VERSION = 1;
+/** Channels' guides per record. One structured clone of a 50,000-channel
+ * guide (500,000 programmes) held the page for ~0.6s in Chromium, a write and
+ * a read each, so the programmes sit in records of this many channels and the
+ * page clones one per task. */
+const CHUNK = 2000;
+const chunkKey = (i: number) => `${RECORD}:guide${i}`;
 
 export interface DiskCached {
   /** The caller's key. On disk it is `seal(key)`; what is handed back is the
@@ -38,6 +45,12 @@ export interface DiskCached {
    * hydrate needn't do it again. Absent on older records. */
   normalized?: true;
 }
+
+/** What is stored under RECORD: a DiskCached whose programmes sit in
+ * `chunks` records of their own (`live:guide0`, ...), the Map here left empty.
+ * Absent on a record written whole, which still reads. */
+type Stored = DiskCached & { chunks?: number };
+type GuideChunk = [string, Programme[]][];
 
 function openDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
@@ -79,26 +92,49 @@ export async function diskGet(key: string): Promise<DiskCached | null> {
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(STORE, "readonly");
-      const rq = tx.objectStore(STORE).get(RECORD);
-      rq.onsuccess = () => {
-        const v = rq.result as DiskCached | undefined;
-        const hit = !!v && v.key === want;
-        console.info(
-          !v
-            ? `[live-cache] MISS: nothing stored yet (want key ${digest(key)})`
-            : hit
-              ? `[live-cache] HIT: ${Math.round((Date.now() - v.at) / 60000)}min old, ` +
-                `${v.data.channels.length} channels, ${v.data.programmes.size} guides`
-              : `[live-cache] MISS: stored key ${digest(v.key)} != wanted ${digest(key)} ` +
-                `— the playlist fingerprint changed, so every launch re-downloads`,
-        );
-        resolve(hit ? { ...v, key } : null);
-        db.close();
-      };
-      rq.onerror = () => {
+      const store = tx.objectStore(STORE);
+      const rq = store.get(RECORD);
+      const fail = () => {
         resolve(null);
         db.close();
       };
+      rq.onsuccess = () => {
+        const v = rq.result as Stored | undefined;
+        const hit = !!v && v.key === want;
+        const finish = () => {
+          console.info(
+            !v
+              ? `[live-cache] MISS: nothing stored yet (want key ${digest(key)})`
+              : hit
+                ? `[live-cache] HIT: ${Math.round((Date.now() - v.at) / 60000)}min old, ` +
+                  `${v.data.channels.length} channels, ${v.data.programmes.size} guides`
+                : `[live-cache] MISS: stored key ${digest(v.key)} != wanted ${digest(key)} ` +
+                  `— the playlist fingerprint changed, so every launch re-downloads`,
+          );
+          resolve(hit ? { ...v, key } : null);
+          db.close();
+        };
+        if (!hit || !v.chunks) return finish();
+        // One chunk per request: each clone lands in a task of its own.
+        const n = v.chunks;
+        const programmes = new Map<string, Programme[]>();
+        const next = (i: number) => {
+          if (i === n) {
+            v.data.programmes = programmes;
+            return finish();
+          }
+          const cr = store.get(chunkKey(i));
+          cr.onsuccess = () => {
+            const part = cr.result as GuideChunk | undefined;
+            if (!part) return fail(); // a chunk gone: no hit, and the next write replaces it
+            for (const [id, list] of part) programmes.set(id, list);
+            next(i + 1);
+          };
+          cr.onerror = fail;
+        };
+        next(0);
+      };
+      rq.onerror = fail;
     } catch {
       db.close();
       resolve(null);
@@ -118,7 +154,19 @@ export async function diskPut(record: DiskCached): Promise<void> {
     const t0 = Date.now();
     try {
       const tx = db.transaction(STORE, "readwrite");
-      tx.objectStore(STORE).put({ ...record, key: sealed }, RECORD);
+      const store = tx.objectStore(STORE);
+      // One transaction, so the old record and its chunks go and the new ones
+      // land together; the puts chain on each success so each clone is a task
+      // of its own, and the record that names them goes last.
+      const entries = [...record.data.programmes];
+      const chunks = Math.ceil(entries.length / CHUNK);
+      const meta: Stored = { ...record, key: sealed, data: { ...record.data, programmes: new Map() }, chunks };
+      store.clear();
+      const next = (i: number) => {
+        if (i === chunks) return void store.put(meta, RECORD);
+        store.put(entries.slice(i * CHUNK, (i + 1) * CHUNK), chunkKey(i)).onsuccess = () => next(i + 1);
+      };
+      next(0);
       tx.oncomplete = () => {
         console.info(
           `[live-cache] wrote ${record.data.channels.length} channels + ` +
@@ -180,7 +228,7 @@ export async function diskPrune(keep: ReadonlySet<string>): Promise<void> {
       const rq = store.get(RECORD);
       rq.onsuccess = () => {
         const v = rq.result as DiskCached | undefined;
-        if (v && !(Array.isArray(v.ids) && v.ids.every((id) => keep.has(id)))) store.delete(RECORD);
+        if (v && !(Array.isArray(v.ids) && v.ids.every((id) => keep.has(id)))) store.clear();
       };
       tx.oncomplete = done;
       tx.onerror = done;
@@ -204,7 +252,7 @@ export async function diskClear(): Promise<void> {
     };
     try {
       const tx = db.transaction(STORE, "readwrite");
-      tx.objectStore(STORE).delete(RECORD);
+      tx.objectStore(STORE).clear();
       tx.oncomplete = done;
       tx.onerror = done;
       tx.onabort = done;

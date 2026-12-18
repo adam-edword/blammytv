@@ -57,7 +57,7 @@ import { forMultiview, releaseHeader } from "./mvKeys";
 import type { Channel } from "./model";
 import { useConnections } from "./connections";
 import { playlistOf, useStreamRecs } from "../recordings/store";
-import { loadPlaylists, onPlaylistsChange } from "../settings/playlists";
+import { enabledPlaylistIds, loadPlaylists, onPlaylistsChange } from "../settings/playlists";
 import { channelStreamUrl, resolveStreamUrl, streamUserAgent } from "./stream";
 import { useLiveData } from "./useLiveData";
 import { loadRecents, recordRecent } from "./recents";
@@ -291,9 +291,6 @@ const BAR_GAP = 12;
  * second; without one there is no limit to count against, only four.
  */
 const LINE_WAIT_MS = 3000;
-
-/** The enabled playlists' ids, as saved. */
-const enabledPlaylistIds = (): string[] => loadPlaylists().filter((p) => p.enabled).map((p) => p.id);
 
 /** The name of the playlist a channel is on, for the words on the bar. */
 const playlistName = (channelId: string): string =>

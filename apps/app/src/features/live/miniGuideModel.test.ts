@@ -8,16 +8,9 @@ vi.stubGlobal("localStorage", {
   removeItem: (k: string) => void store.delete(k),
 });
 
-import type { Programme } from "./model";
-import { airing, loadShape, saveShape, stepFrom, timeLeft, windowAround, wrap } from "./miniGuideModel";
+import { loadShape, saveShape, stepFrom, timeLeft, windowAround, wrap } from "./miniGuideModel";
 
 const MIN = 60_000;
-const at = (min: number) => new Date(Date.UTC(2026, 10, 3, 20, 0) + min * MIN);
-const prog = (title: string, from: number, to: number): Programme => ({
-  title,
-  start: at(from),
-  end: at(to),
-});
 
 describe("wrap and stepFrom", () => {
   it("wraps both ways round a list", () => {
@@ -72,32 +65,6 @@ describe("timeLeft", () => {
     expect(timeLeft(33 * MIN + 1)).toBe("34 min left");
     expect(timeLeft(10_000)).toBe("1 min left");
     expect(timeLeft(0)).toBe("1 min left");
-  });
-});
-
-describe("airing", () => {
-  const list = [prog("A", -60, 0), prog("B", 0, 30), prog("C", 30, 90)];
-
-  it("finds what is on and what comes after", () => {
-    const a = airing(list, at(10));
-    expect(a.now?.title).toBe("B");
-    expect(a.next?.title).toBe("C");
-  });
-
-  it("counts a programme as over at its end, and the next as on from its start", () => {
-    expect(airing(list, at(30)).now?.title).toBe("C");
-  });
-
-  it("has no next after the last, and nothing for a channel with no guide", () => {
-    expect(airing(list, at(60)).next).toBeUndefined();
-    expect(airing([], at(0))).toEqual({ now: undefined, next: undefined });
-  });
-
-  it("skips a gap: nothing on, and the next is the one that starts", () => {
-    const gap = [prog("A", -60, -30), prog("B", 10, 40)];
-    const a = airing(gap, at(0));
-    expect(a.now).toBeUndefined();
-    expect(a.next?.title).toBe("B");
   });
 });
 

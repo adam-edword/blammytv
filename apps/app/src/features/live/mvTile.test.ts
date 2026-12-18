@@ -211,6 +211,10 @@ describe("airing", () => {
     expect(airing(list, at(15)).now).toBeNull();
   });
 
+  it("has no next after the last programme", () => {
+    expect(airing(list, at(16, 30)).next).toBeNull();
+  });
+
   it("offers what is next in a gap, and nothing without a guide", () => {
     const gap = airing(list, at(15, 20));
     expect(gap.now).toBeNull();

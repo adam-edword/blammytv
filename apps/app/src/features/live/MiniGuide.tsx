@@ -13,8 +13,8 @@ import { ListShapeIcon, StripShapeIcon } from "../../ui/icons";
 import { Segmented, type SegOption } from "../../ui/Segmented";
 import { loadClockFormat } from "../settings/clockFormat";
 import { progress } from "./epg";
+import { airing } from "./mvTile";
 import {
-  airing,
   timeLeft,
   windowAround,
   type MiniChannel,

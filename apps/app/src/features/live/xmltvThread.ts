@@ -1,6 +1,6 @@
 import type { GuideChannel, Programme } from "./model";
 import { parseGuide, type XmltvStats } from "./xmltv";
-import type { XmltvDone, XmltvJob, XmltvReady } from "./xmltv.worker";
+import type { XmltvChunk, XmltvDone, XmltvJob, XmltvReady } from "./xmltv.worker";
 
 /**
  * Parse a downloaded guide on a worker, so the page never waits on it
@@ -16,7 +16,9 @@ import type { XmltvDone, XmltvJob, XmltvReady } from "./xmltv.worker";
  * froze, the Guide included, and so did every later refresh.
  *
  * The bytes are handed over, not copied (the download is ours to give
- * away), and the programmes come back as a structured clone, with the
+ * away), and the programmes come back as structured clones, a slice of
+ * channels at a time (a 50,000-channel guide in one clone held the page
+ * ~0.5s), with the
  * guide's own channel list (id and name) beside them: the names a channel
  * the guide didn't match is matched by hand against.
  *
@@ -79,6 +81,7 @@ function parseInflated(
     return Promise.resolve(here());
   }
   return new Promise((resolve, reject) => {
+    const programmes = new Map<string, Programme[]>();
     let started = false;
     let gaveUp = false;
     const giveUp = (why: string) => {
@@ -90,7 +93,7 @@ function parseInflated(
       resolve(here());
     };
     const slow = window.setTimeout(() => giveUp("no word in 5s"), START_MS);
-    worker.onmessage = (e: MessageEvent<XmltvReady | XmltvDone>) => {
+    worker.onmessage = (e: MessageEvent<XmltvReady | XmltvChunk | XmltvDone>) => {
       const msg = e.data;
       if ("ready" in msg) {
         window.clearTimeout(slow);
@@ -99,10 +102,14 @@ function parseInflated(
         worker.postMessage(job, [bytes]);
         return;
       }
+      if ("chunk" in msg) {
+        for (const [id, list] of msg.chunk) programmes.set(id, list);
+        return;
+      }
       worker.terminate();
       if ("error" in msg) return reject(new Error(msg.error));
       if (stats && msg.stats) Object.assign(stats, msg.stats);
-      resolve({ programmes: msg.programmes, channels: msg.channels, chars: msg.chars, onWorker: true });
+      resolve({ programmes, channels: msg.channels, chars: msg.chars, onWorker: true });
     };
     worker.onerror = (e) => {
       if (!started) {

@@ -78,6 +78,7 @@ import { Guide } from "./Guide";
 import { Hero } from "./Hero";
 import type { MiniGuideData } from "./miniGuideModel";
 import type { Channel, GuideChannel, LiveData, Programme } from "./model";
+import { airing } from "./mvTile";
 import { resumesGuide } from "./popoutBack";
 import { loadRecents, recordRecent } from "./recents";
 import {
@@ -704,6 +705,9 @@ export function LiveScreen({ modalOpen = false }: { modalOpen?: boolean }) {
     });
   }, [live]);
 
+  // The stored id list only the id modes read, so a tune (recents) or a star
+  // doesn't re-filter every channel in playlist mode.
+  const ids = mode === "favorites" ? favorites : mode === "recents" ? recents : null;
   const visible = useMemo(() => {
     if (live.status !== "ready") return [];
     const { programmes } = live.data;
@@ -716,7 +720,7 @@ export function LiveScreen({ modalOpen = false }: { modalOpen?: boolean }) {
       channel: c,
       programmes: programmes.get(c.id) ?? NO_PROGRAMMES,
     });
-    if (mode === "favorites" || mode === "recents") {
+    if (ids) {
       // BY ID, not by scanning (plan 010 #29). Both of these render in the
       // stored list's order rather than source order, and both used to find
       // each id with a linear scan of the loaded channels: 500 favourites
@@ -728,7 +732,7 @@ export function LiveScreen({ modalOpen = false }: { modalOpen?: boolean }) {
       // most-recent-first for recents), which is why this maps the id list
       // rather than filtering the channels. A channel that isn't loaded
       // (source disabled) drops out.
-      return (mode === "favorites" ? favorites : recents)
+      return ids
         .map((id) => byId.get(id))
         .filter((c): c is Channel => !!c)
         .map(attach);
@@ -736,7 +740,7 @@ export function LiveScreen({ modalOpen = false }: { modalOpen?: boolean }) {
     return channels
       .filter((c) => !folder || c.folderId === folder)
       .map(attach);
-  }, [live, mode, folder, favorites, recents, pendingHidden]);
+  }, [live, ids, folder, pendingHidden]);
 
   const ready = live.status === "ready" ? live.data : null;
   // Each source's guide channels, for the Guide's Fix guide… item. Only an
@@ -874,12 +878,10 @@ export function LiveScreen({ modalOpen = false }: { modalOpen?: boolean }) {
   }, [playUrl]);
   const playMeta = useMemo(() => {
     if (!playUrl || !ready || !heroChannel) return null;
-    const airing = (ready.programmes.get(heroChannel.id) ?? NO_PROGRAMMES).find(
-      (p) => p.start <= metaNow && metaNow < p.end,
-    );
+    const onAir = airing(ready.programmes.get(heroChannel.id), metaNow).now ?? undefined;
     return buildMeta(
       heroChannel,
-      airing,
+      onAir,
       metaNow,
       undefined,
       favorites.includes(heroChannel.id),
@@ -1334,7 +1336,7 @@ export function LiveScreen({ modalOpen = false }: { modalOpen?: boolean }) {
                         labelled
                         playlistId={playlistOf(shownChannel.id)}
                         channel={shownChannel.name}
-                        programme={shownProgrammes.find((p) => p.start <= new Date() && new Date() < p.end)?.title}
+                        programme={airing(shownProgrammes, new Date()).now?.title}
                         resolve={() => resolveRecordTargetFor(shownChannel)}
                         line={conns.get(playlistOf(shownChannel.id)) ?? null}
                       />

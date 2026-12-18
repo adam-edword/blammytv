@@ -175,4 +175,42 @@ describe("stalker adapter", () => {
     const handshakesAfter = calls.filter((c) => c.action === "handshake").length;
     expect(handshakesAfter).toBeGreaterThan(handshakesBefore); // re-handshook
   });
+
+  it("loads a genre bigger than 200 pages whole, retrying a failed page without restarting", async () => {
+    const calls: Array<{ genre: string; page: number }> = [];
+    let failedOnce = false;
+    const PER = 2;
+    const TOTAL = 500 * PER; // 500 pages, over the old 200 cap
+    httpGetJson.mockImplementation((rawUrl: unknown) => {
+      const url = new URL(String(rawUrl));
+      const action = url.searchParams.get("action");
+      if (action === "handshake") return Promise.resolve({ js: { token: TOKEN, random: "r" } });
+      if (action === "get_profile") return Promise.resolve({ js: { id: 1 } });
+      if (action === "get_all_channels") return Promise.resolve({ js: { data: [] } });
+      if (action !== "get_ordered_list") return Promise.reject(new Error(action ?? ""));
+      const genre = url.searchParams.get("genre") ?? "";
+      const page = Number(url.searchParams.get("p"));
+      calls.push({ genre, page });
+      if (genre === "1" && page === 300 && !failedOnce) {
+        failedOnce = true;
+        return Promise.reject(new Error("blip"));
+      }
+      const rows = genre === "1" ? Array.from({ length: PER }, (_, k) => (page - 1) * PER + k) : [];
+      return Promise.resolve({
+        js: {
+          total_items: genre === "1" ? TOTAL : 0,
+          max_page_items: PER,
+          data: rows.map((n) => ({ id: n + 1, name: `C${n}`, cmd: `x http://portal.example/ch/${n}`, tv_genre_id: genre })),
+        },
+      });
+    });
+    const { fetchChannels } = await import("./stalker");
+    const chans = await fetchChannels(P, ["1", "2", "3"]);
+    expect(chans.length).toBe(TOTAL);
+    expect(failedOnce).toBe(true);
+    // Page 300 was asked for twice and page 1 of genre 1 only once: the walk
+    // was not restarted.
+    expect(calls.filter((c) => c.genre === "1" && c.page === 300).length).toBe(2);
+    expect(calls.filter((c) => c.genre === "1" && c.page === 1).length).toBe(1);
+  });
 });

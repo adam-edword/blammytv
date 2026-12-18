@@ -39,7 +39,7 @@ import { allowedSizes } from "../live/multiview";
 import { useStreamRecs } from "../recordings/store";
 import { publishLiveGames, requestMultiview, requestWatchInPlayer } from "../live/multiviewEntry";
 import { useLiveData } from "../live/useLiveData";
-import { loadPlaylists, onPlaylistsChange } from "../settings/playlists";
+import { enabledPlaylistIds, onPlaylistsChange } from "../settings/playlists";
 import { loadRedzoneChannel } from "../settings/redzoneChannel";
 import { redzoneChannel, redzoneOn } from "./redzone";
 import { UpcomingCard } from "./UpcomingCard";
@@ -88,9 +88,6 @@ import type { Field, Fixture, Game, Tournament } from "./model";
  * carries on behind you rather than starting here.
  */
 const LEAD_FALLBACK = 96;
-
-/** The enabled playlists' ids, as saved. */
-const enabledPlaylistIds = (): string[] => loadPlaylists().filter((p) => p.enabled).map((p) => p.id);
 
 export function SportsScreen({ home }: { home?: number } = {}) {
   // Classic draws days as group boxes and games as panels (plan 035). Same
@@ -379,7 +376,7 @@ export function SportsScreen({ home }: { home?: number } = {}) {
    */
   const cardWhen = useCallback(
     (start: Date) =>
-      start.toLocaleDateString([], {
+      start.toLocaleDateString("en-US", {
         weekday: "short",
         month: "short",
         day: "numeric",

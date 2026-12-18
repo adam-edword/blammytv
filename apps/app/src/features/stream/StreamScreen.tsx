@@ -3803,8 +3803,7 @@ function watchedOn(id: string): string | null {
     return loadAioWatched().films.includes(id) || loadJfWatched().films.includes(id) ? "Watched" : null;
   if (!at) return "Watched";
   const d = new Date(at);
-  const sameYear = d.getFullYear() === new Date().getFullYear();
-  return `Watched ${d.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }) })}`;
+  return `Watched ${dayLabel(d)}`;
 }
 
 function Detail({

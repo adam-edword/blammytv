@@ -290,48 +290,77 @@ export async function fetchChannels(
     }
 
     // Fallback: page through each genre (1-based pages; page size comes
-    // from the first response). Pages are capped defensively — a portal
-    // that lies about total_items must not loop us forever.
-    const out: StalkerChannel[] = [];
-    const seen = new Set<string>();
-    for (const genre of genreIds) {
+    // from the first response), four genres at a time. Pages are capped
+    // defensively: a portal that lies about total_items must not loop us
+    // forever. The cap is high enough for a real 50k-channel genre at 14 a
+    // page; the total_items the portal reports sets the real stop.
+    const MAX_PAGES = 5000;
+    const PAGE_TRIES = 3;
+    const getPage = async (genre: string, page: number) => {
+      // A failed page is tried again here, not by withSession, which would
+      // redo every genre walked so far.
+      for (let tries = 1; ; tries++) {
+        try {
+          const res = await httpGetJson<unknown>(
+            actionUrl(s.base, {
+              type: "itv",
+              action: "get_ordered_list",
+              genre,
+              p: String(page),
+              fav: "0",
+              sortby: "number",
+              hd: "0",
+              force_ch_link_check: "",
+            }),
+            stalkerHeaders(p, s.base, s.token),
+          );
+          return unwrapJs<{
+            total_items?: unknown;
+            max_page_items?: unknown;
+            data?: RawChannel[];
+          }>(res, "the channel list");
+        } catch (e) {
+          if (tries >= PAGE_TRIES) throw e;
+        }
+      }
+    };
+    const walkGenre = async (genre: string) => {
+      const rowsOut: RawChannel[] = [];
       let page = 1;
       let pages = 1;
-      const MAX_PAGES = 200;
-      while (page <= pages && page <= MAX_PAGES) {
-        const res = await httpGetJson<unknown>(
-          actionUrl(s.base, {
-            type: "itv",
-            action: "get_ordered_list",
-            genre,
-            p: String(page),
-            fav: "0",
-            sortby: "number",
-            hd: "0",
-            force_ch_link_check: "",
-          }),
-          stalkerHeaders(p, s.base, s.token),
-        );
-        const js = unwrapJs<{
-          total_items?: unknown;
-          max_page_items?: unknown;
-          data?: RawChannel[];
-        }>(res, "the channel list");
+      while (page <= pages) {
+        const js = await getPage(genre, page);
         const rows = Array.isArray(js.data) ? js.data : [];
         if (page === 1) {
           const total = Number(js.total_items) || rows.length;
           const per = Number(js.max_page_items) || rows.length || 1;
-          pages = Math.max(1, Math.ceil(total / per));
+          pages = Math.min(MAX_PAGES, Math.max(1, Math.ceil(total / per)));
         }
-        for (const r of rows) {
-          const c = mapChannel(s.base, r);
-          if (c && !seen.has(c.id)) {
-            seen.add(c.id);
-            out.push(c);
-          }
-        }
-        if (!rows.length) break; // a lying portal ran dry — stop early
+        rowsOut.push(...rows);
+        if (!rows.length) break; // a lying portal ran dry, stop early
         page += 1;
+      }
+      return rowsOut;
+    };
+    // Each genre's rows land in its own slot, so the merge keeps genre order
+    // whatever order the walks finish in.
+    const perGenre: RawChannel[][] = genreIds.map(() => []);
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: Math.min(4, genreIds.length) }, async () => {
+        while (next < genreIds.length) {
+          const i = next++;
+          perGenre[i] = await walkGenre(genreIds[i]);
+        }
+      }),
+    );
+    const out: StalkerChannel[] = [];
+    const seen = new Set<string>();
+    for (const r of perGenre.flat()) {
+      const c = mapChannel(s.base, r);
+      if (c && !seen.has(c.id)) {
+        seen.add(c.id);
+        out.push(c);
       }
     }
     return out;

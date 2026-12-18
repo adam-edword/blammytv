@@ -1,5 +1,6 @@
 import { progress } from "../live/epg";
 import type { Channel, LiveData, Programme } from "../live/model";
+import { channelIndex } from "../live/mvGrid";
 import { airing } from "../live/mvTile";
 import { isFollowed, isRankable, isRanked, type Follows } from "../sports/follows";
 import { SPORTS } from "../sports/leagues";
@@ -30,7 +31,7 @@ export interface ChannelCard {
  * channel has, read by `airing` as Multi-view's picker reads it. */
 export function channelCards(ids: readonly string[], live: LiveData | null, now: Date): ChannelCard[] {
   if (!live || ids.length === 0) return [];
-  const byId = new Map(live.channels.map((c) => [c.id, c]));
+  const byId = channelIndex(live, false);
   const cards: ChannelCard[] = [];
   for (const id of ids) {
     const channel = byId.get(id);

@@ -45,7 +45,7 @@ export function dayLabel(date: Date, today = new Date()): string {
   );
   if (days === 0) return "Today";
   if (days === 1) return "Tomorrow";
-  return date.toLocaleDateString(undefined, {
+  return date.toLocaleDateString("en-US", {
     weekday: "long",
     month: "long",
     day: "numeric",

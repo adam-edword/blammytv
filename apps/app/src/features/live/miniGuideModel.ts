@@ -70,16 +70,3 @@ export function timeLeft(ms: number): string {
   const m = mins % 60;
   return m ? `${h} hr ${m} min left` : `${h} hr left`;
 }
-
-/** What is on at `now`, and the programme after it. The listings come in start
- * order (epg.ts normalizeProgrammes), so the next is the first to start later. */
-export function airing(
-  programmes: readonly Programme[],
-  now: Date,
-): { now: Programme | undefined; next: Programme | undefined } {
-  const t = now.getTime();
-  return {
-    now: programmes.find((p) => p.start.getTime() <= t && t < p.end.getTime()),
-    next: programmes.find((p) => p.start.getTime() > t),
-  };
-}

@@ -6,6 +6,7 @@ import { loadClockFormat, onClockFormatChange } from "../../settings/clockFormat
 import { loadShowChannelNumber, onShowChannelNumberChange } from "../../settings/channelNumber";
 import { progress as epgProgress } from "../../live/epg";
 import type { Channel, Programme } from "../../live/model";
+import { airing } from "../../live/mvTile";
 
 /**
  * Fluent's preview card: the same `#player-slot` the Hero draws, beside the
@@ -49,7 +50,7 @@ export function FluentHero({
     };
   }, []);
 
-  const current = programme ?? programmes.find((p) => p.start <= now && now < p.end);
+  const current = programme ?? airing(programmes, now).now ?? undefined;
   const live = !!current && current.start <= now && now < current.end;
   const progress = live ? epgProgress(current.start, current.end, now) : 0;
   const next = current
