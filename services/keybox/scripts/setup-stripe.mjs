@@ -109,7 +109,7 @@ let hook = hooks.data.find((h) => h.url === hookUrl);
 if (!hook) {
   hook = await stripe.webhookEndpoints.create({
     url: hookUrl,
-    enabled_events: ["checkout.session.completed"],
+    enabled_events: ["checkout.session.completed", "checkout.session.async_payment_succeeded"],
     description: "keybox — mints theme keys on purchase",
   });
   console.log(`\nwebhook endpoint created: ${hookUrl}`);

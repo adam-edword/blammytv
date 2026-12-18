@@ -176,3 +176,38 @@ test("webhook: replaying the same completed session does not create a duplicate 
     .get("cs_replay_1").n;
   assert.equal(count, 1);
 });
+
+test("webhook: an unpaid completed session (a bank debit) gets no key until its payment succeeds", async (t) => {
+  const lineItemsBySession = new Map([["cs_debit_1", [{ price: { id: "price_pass_test" } }]]]);
+  const { server, base, stripe, db } = await startApp({ lineItemsBySession });
+  t.after(() => server.close());
+
+  const completed = signedRequest(stripe, {
+    id: "evt_debit_completed",
+    type: "checkout.session.completed",
+    data: { object: { id: "cs_debit_1", payment_status: "unpaid" } },
+  });
+  assert.equal((await postWebhook(base, completed.payload, completed.header)).status, 200);
+  assert.equal(findBySession(db, "cs_debit_1"), null, "no key while the debit is unpaid");
+
+  const succeeded = signedRequest(stripe, {
+    id: "evt_debit_paid",
+    type: "checkout.session.async_payment_succeeded",
+    data: { object: { id: "cs_debit_1", payment_status: "paid" } },
+  });
+  assert.equal((await postWebhook(base, succeeded.payload, succeeded.header)).status, 200);
+  assert.equal(findBySession(db, "cs_debit_1")?.kind, "pass");
+});
+
+test("webhook: a paid completed session still gets its key at once", async (t) => {
+  const lineItemsBySession = new Map([["cs_card_1", [{ price: { id: "price_nebula_test" } }]]]);
+  const { server, base, stripe, db } = await startApp({ lineItemsBySession });
+  t.after(() => server.close());
+  const { payload, header } = signedRequest(stripe, {
+    id: "evt_card",
+    type: "checkout.session.completed",
+    data: { object: { id: "cs_card_1", payment_status: "paid" } },
+  });
+  assert.equal((await postWebhook(base, payload, header)).status, 200);
+  assert.deepEqual(findBySession(db, "cs_card_1")?.themes, ["nebula"]);
+});

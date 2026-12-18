@@ -112,7 +112,8 @@ command:
    or finds, on rerun — the four products (Themes Pass $12.50; Terminal /
    Dither / Kawaii $2.50), their prices, Payment Links redirecting to
    `/success?session_id={CHECKOUT_SESSION_ID}`, and the `/webhook` endpoint
-   for `checkout.session.completed`.
+   for `checkout.session.completed` and
+   `checkout.session.async_payment_succeeded`.
 3. **The webhook signing secret prints ONCE, at creation** — set it as
    `STRIPE_WEBHOOK_SECRET` in Coolify immediately and redeploy.
 4. Paste the script's final JSON back into the repo: `priceIds` +
@@ -287,7 +288,9 @@ dead disk. Cron:
 3. **Webhook endpoint** — Dashboard -> Developers -> Webhooks -> Add
    endpoint:
    - URL: `https://themes.eddtv.org/webhook`
-   - Events: `checkout.session.completed`
+   - Events: `checkout.session.completed` and
+     `checkout.session.async_payment_succeeded` (a bank debit completes
+     the Checkout unpaid; its key waits for this second event)
    - Copy the signing secret into `STRIPE_WEBHOOK_SECRET`.
 
 ## Email delivery (optional)

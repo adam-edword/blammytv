@@ -263,11 +263,18 @@ export function makeApp({ db, stripe, catalog, webhookSecret, mailer = NOOP_MAIL
         return res.status(400).send("webhook signature verification failed");
       }
 
-      if (event.type === "checkout.session.completed") {
+      // A slow payment method (a bank debit) completes the Checkout with
+      // payment_status "unpaid" and settles days later, as its own event:
+      // the key waits for the money, not the form.
+      const session = event.data?.object;
+      const paid =
+        (event.type === "checkout.session.completed" && session?.payment_status !== "unpaid") ||
+        event.type === "checkout.session.async_payment_succeeded";
+      if (paid) {
         try {
-          await handleCheckoutCompleted({ db, stripe, catalog, mailer, session: event.data.object });
+          await handleCheckoutCompleted({ db, stripe, catalog, mailer, session });
         } catch (err) {
-          console.error("keybox: failed to process checkout.session.completed", err);
+          console.error(`keybox: failed to process ${event.type}`, err);
           // Non-2xx makes Stripe retry; createKey is idempotent on session id
           // so a retry is safe and we'd rather retry than silently drop a sale.
           return res.status(500).json({ received: false });
