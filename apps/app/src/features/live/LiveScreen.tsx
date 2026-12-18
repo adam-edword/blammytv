@@ -94,6 +94,7 @@ import {
   PLAYLIST_SETTLE_MS,
 } from "./source";
 import { buildMeta, resolveStreamUrl, streamUserAgent } from "./stream";
+import { renewalFor } from "../recordings/renewal";
 
 export type Mode = "playlist" | "favorites" | "recents" | "recordings";
 
@@ -929,13 +930,13 @@ export function LiveScreen({ modalOpen = false }: { modalOpen?: boolean }) {
     const ch = heroChannelRef.current;
     if (!ch) return null;
     const url = await resolveStreamUrl(ch);
-    return url ? { url, userAgent: streamUserAgent(ch.id) } : null;
+    return url ? { url, userAgent: streamUserAgent(ch.id), renew: renewalFor(ch) } : null;
   }, []);
   // Classic's Record is for the channel its Now Playing shows, which a
   // hovered guide row can make another than the one playing.
   const resolveRecordTargetFor = async (ch: Channel): Promise<RecordTarget> => {
     const url = await resolveStreamUrl(ch);
-    return url ? { url, userAgent: streamUserAgent(ch.id) } : null;
+    return url ? { url, userAgent: streamUserAgent(ch.id), renew: renewalFor(ch) } : null;
   };
 
   // Inline chrome for the inverted player: a direct OverlayApi (mpv commands

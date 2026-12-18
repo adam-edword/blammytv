@@ -173,6 +173,13 @@ pub fn args(l: &Launch) -> Result<Vec<String>, String> {
     // Its own VLC even when the person's prefers one instance: handed to a
     // VLC already open, the web interface below would never start.
     a.push("--no-one-instance".into());
+    // A playlist the server answers with is not expanded and played: its
+    // entries could be \\host\share paths that make Windows send a login.
+    a.push("--no-playlist-autostart".into());
+    // This host's links never join VLC's recent list: an Xtream link has the
+    // line's login in its path, and VLC writes the list to disk in plain text.
+    // A filter, not --no-qt-recentplay, which wipes the person's whole list.
+    a.push(format!("--qt-recentplay-filter={}", recent_filter(&l.url)));
     a.push("--extraintf=http".into());
     a.push("--http-host=127.0.0.1".into());
     a.push(format!("--http-port={}", l.port));
@@ -181,6 +188,24 @@ pub fn args(l: &Launch) -> Result<Vec<String>, String> {
     // https:// (checked above).
     a.push(l.url.clone());
     Ok(a)
+}
+
+/// VLC's recent-list filter (a case-insensitive regex, matched anywhere in the
+/// address) for this launch's host. VLC also drops matching entries it loads
+/// and saves the rest, so a catch-all would erase the person's whole list.
+fn recent_filter(url: &str) -> String {
+    let host = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_default();
+    let host: String = host
+        .chars()
+        .flat_map(|c| {
+            let esc = c.is_ascii() && !c.is_ascii_alphanumeric();
+            esc.then_some('\\').into_iter().chain(Some(c))
+        })
+        .collect();
+    format!("^https?://([^/@]*@)?{host}(:[0-9]+)?/")
 }
 
 /// The one line about a launch that may be logged: where it points, whether it
@@ -528,6 +553,8 @@ mod tests {
                 "--meta-title=Dune: Part Two".into(),
                 "--start-time=125".into(),
                 "--no-one-instance".into(),
+                "--no-playlist-autostart".into(),
+                format!("--qt-recentplay-filter={}", recent_filter(URL)),
                 "--extraintf=http".into(),
                 "--http-host=127.0.0.1".into(),
                 "--http-port=51234".into(),
@@ -535,6 +562,17 @@ mod tests {
                 URL.into(),
             ]
         );
+    }
+
+    #[test]
+    fn the_recent_filter_matches_only_this_launchs_host() {
+        let f = recent_filter("http://u.example.com:8080/live/user/pass/1.ts");
+        assert_eq!(f, r"^https?://([^/@]*@)?u\.example\.com(:[0-9]+)?/");
+        // The host only: no path, so no login, and a different host is left alone.
+        assert!(!f.contains("pass"));
+        let a = args(&launch_of("http://u.example.com:8080/live/user/pass/1.ts")).unwrap();
+        assert!(a.contains(&format!("--qt-recentplay-filter={f}")));
+        assert!(!a.iter().any(|x| x == "--no-qt-recentplay"));
     }
 
     #[test]

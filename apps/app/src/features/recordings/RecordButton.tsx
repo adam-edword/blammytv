@@ -31,7 +31,12 @@ import {
 /** What the player knows when Record is pressed: the stream to ask for NOW
  * (a Stalker link is fetched fresh, its token is short-lived) and the
  * playlist's own User-Agent. Null when there is no link to record. */
-export type RecordTarget = { url: string; userAgent?: string } | null;
+export type RecordTarget = {
+  url: string;
+  userAgent?: string;
+  /** Makes a new link, for a link that expires (see `renewalFor`). */
+  renew?: () => Promise<string | null>;
+} | null;
 
 const WHY_MS = 12_000;
 
@@ -151,14 +156,17 @@ export function RecordButton({
       } else {
         const target = await resolve();
         if (!target) throw "there is no link for this channel";
-        await startRecording({
-          url: target.url,
-          userAgent: target.userAgent,
-          channel,
-          programme,
-          playlistId,
-          folder,
-        });
+        await startRecording(
+          {
+            url: target.url,
+            userAgent: target.userAgent,
+            channel,
+            programme,
+            playlistId,
+            folder,
+          },
+          target.renew,
+        );
       }
     } catch (e) {
       say(key, startFailure(plainError(e)));

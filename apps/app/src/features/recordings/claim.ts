@@ -2,6 +2,7 @@ import { fetchConnections } from "../../data/xtream";
 import { tauriRecScheduleFail } from "../../lib/tauri";
 import { loadLive, lookupLive } from "../live/source";
 import { resolveStreamUrl, streamUserAgent } from "../live/stream";
+import { renewalFor } from "./renewal";
 import { loadPlaylists } from "../settings/playlists";
 import { loadRecordingsFolder } from "../settings/recordingsFolder";
 import { plainError } from "./format";
@@ -31,13 +32,15 @@ const claiming = new Set<string>();
 
 /** The channel's link now, and the playlist's User-Agent. Throws a plain
  * fragment (as native's reasons are) when there is none. */
-async function target(rec: Recording): Promise<{ url: string; userAgent?: string }> {
+async function target(
+  rec: Recording,
+): Promise<{ url: string; userAgent?: string; renew?: () => Promise<string | null> }> {
   const live = lookupLive() ?? (await loadLive(new Date()));
   const channel = live.channels.find((c) => c.id === rec.channelId);
   if (!channel) throw "the channel is no longer in the playlist";
   const url = await resolveStreamUrl(channel);
   if (!url) throw "there is no link for this channel";
-  return { url, userAgent: streamUserAgent(channel.id) };
+  return { url, userAgent: streamUserAgent(channel.id), renew: renewalFor(channel) };
 }
 
 /** The line's limit, for an Xtream playlist that reports one. Null for the
@@ -72,16 +75,19 @@ export async function claimDue(rec: Recording): Promise<void> {
   claiming.add(rec.id);
   try {
     await makeRoom(rec);
-    const { url, userAgent } = await target(rec);
-    await startRecording({
-      url,
-      userAgent,
-      channel: rec.channel,
-      programme: rec.programme ?? undefined,
-      playlistId: rec.playlistId,
-      folder: loadRecordingsFolder(),
-      scheduleId: rec.id,
-    });
+    const { url, userAgent, renew } = await target(rec);
+    await startRecording(
+      {
+        url,
+        userAgent,
+        channel: rec.channel,
+        programme: rec.programme ?? undefined,
+        playlistId: rec.playlistId,
+        folder: loadRecordingsFolder(),
+        scheduleId: rec.id,
+      },
+      renew,
+    );
   } catch (e) {
     await tauriRecScheduleFail(rec.id, plainError(e).replace(/\.+$/, "")).catch(() => {});
   } finally {

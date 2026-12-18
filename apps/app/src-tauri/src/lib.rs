@@ -1227,7 +1227,9 @@ async fn rec_pick_folder(
 /// its status and size change. `until` is a programme's end (Unix ms): the
 /// recording stops a minute after it. `schedule_id` is a scheduled record the
 /// page was told is due (`rec_schedule`): the recording takes its id and stop
-/// time, and a start that fails leaves that record Failed.
+/// time, and a start that fails leaves that record Failed. `expires` is a
+/// link that dies with the connection (a Stalker portal's): each reconnect
+/// emits `rec-link` with the id, and the page answers with `rec_set_url`.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn rec_start(
@@ -1240,6 +1242,7 @@ async fn rec_start(
     folder: Option<String>,
     until: Option<u64>,
     schedule_id: Option<String>,
+    expires: Option<bool>,
 ) -> Result<String, String> {
     let user_agent = mpvagent::clean(user_agent)?;
     let folder = recordings_folder(&app, folder)?;
@@ -1252,6 +1255,7 @@ async fn rec_start(
         folder,
         id: None,
         until,
+        expires: expires.unwrap_or(false),
     };
     match schedule_id {
         Some(id) => rec::get()?.start_scheduled(&id, spec).await,
@@ -2202,6 +2206,12 @@ pub fn run() {
                         use tauri::Emitter;
                         if let Some(app) = APP.get() {
                             let _ = app.emit("rec-update", record);
+                        }
+                    }),
+                    std::sync::Arc::new(|id| {
+                        use tauri::Emitter;
+                        if let Some(app) = APP.get() {
+                            let _ = app.emit("rec-link", id);
                         }
                     }),
                 ),

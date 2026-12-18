@@ -2,11 +2,13 @@ import { useSyncExternalStore } from "react";
 import { scheduleKey } from "./schedule";
 import {
   isTauri,
+  onRecLink,
   onRecUpdate,
   tauriRecBufferStart,
   tauriRecDelete,
   tauriRecList,
   tauriRecSchedule,
+  tauriRecSetUrl,
   tauriRecStart,
   tauriRecStop,
   type RecRecord,
@@ -107,6 +109,9 @@ let started = false;
 /** Ids an event has spoken for. A `rec_list` answer that lands after one is
  * older than it, and must not put the old row back. */
 const spoken = new Set<string>();
+/** How to ask again for the link of a running recording whose link expires
+ * (a Stalker portal's), by recording id. */
+const renewers = new Map<string, () => Promise<string | null>>();
 const subs = new Set<() => void>();
 /** Due records already handed to claim.ts, so an event and a list that both
  * carry one start it once. */
@@ -129,6 +134,8 @@ function set(next: readonly Recording[]): void {
     // Loaded when first needed: it brings the playlists' code with it.
     void import("./claim").then((m) => m.claimDue(r)).catch(() => {});
   }
+  for (const id of renewers.keys())
+    if (next.some((r) => r.id === id && r.status !== "recording")) renewers.delete(id);
   const s = streamRecs(next);
   if (s.ids !== streams.ids) streams = s;
   running = next.some((r) => r.status === "recording");
@@ -157,6 +164,18 @@ function start(): void {
       (all) => set(merge(list, fromList(all))),
       () => {}, // a native build from before recording: an empty list, as it is
     );
+  void onRecLink(relink).catch(() => {});
+}
+
+/** Native is about to reconnect a recording whose link expires: make a new
+ * one and hand it over. Nothing to say when it cannot; native tries the old. */
+async function relink(id: string): Promise<void> {
+  try {
+    const url = await renewers.get(id)?.();
+    if (url) await tauriRecSetUrl(id, url);
+  } catch {
+    // the old link is tried
+  }
 }
 
 /** Listen for a change, starting the store if this is the first. What the
@@ -211,11 +230,16 @@ async function seen(id: string): Promise<void> {
     );
 }
 
-/** Record. Answers the id; rejects with native's reason. */
-export async function startRecording(a: Parameters<typeof tauriRecStart>[0]): Promise<string> {
+/** Record. Answers the id; rejects with native's reason. `renew` is given for
+ * a link that expires: it makes a new one each time native asks. */
+export async function startRecording(
+  a: Parameters<typeof tauriRecStart>[0],
+  renew?: () => Promise<string | null>,
+): Promise<string> {
   start();
-  const id = await tauriRecStart(a);
+  const id = await tauriRecStart(renew ? { ...a, expires: true } : a);
   await seen(id);
+  if (renew) renewers.set(id, renew);
   return id;
 }
 

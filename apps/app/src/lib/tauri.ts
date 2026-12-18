@@ -263,8 +263,12 @@ export function tauriRecStart(a: {
   until?: number;
   /** A scheduled record that is due: the recording takes its place. */
   scheduleId?: string;
+  /** The link dies with the connection (a Stalker portal's): native asks for
+   * a new one (`rec-link`) before each reconnect. */
+  expires?: boolean;
 }): Promise<string> {
   return invoke("rec_start", {
+    ...(a.expires ? { expires: true } : {}),
     url: a.url,
     channel: a.channel,
     programme: a.programme ?? null,
@@ -357,6 +361,16 @@ export function tauriRecPickFolder(current?: string): Promise<string | null> {
  * with the way to stop. */
 export function onRecUpdate(cb: (r: RecRecord) => void): Promise<() => void> {
   return listen<RecRecord>("rec-update", (e) => cb(e.payload));
+}
+
+/** A running recording is about to reconnect and wants a new link. The payload
+ * is its id; answer with `tauriRecSetUrl`. Resolves once it is listening. */
+export function onRecLink(cb: (id: string) => void): Promise<() => void> {
+  return listen<string>("rec-link", (e) => cb(e.payload));
+}
+/** Give a running recording a new link for its next reconnect. */
+export function tauriRecSetUrl(id: string, url: string): Promise<void> {
+  return invoke("rec_set_url", { id, url });
 }
 
 /** Raw mpv property snapshot, for the tune diagnostic. Every value is a

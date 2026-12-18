@@ -254,6 +254,9 @@ pub struct Spec {
     pub id: Option<String>,
     /// The programme's end, Unix ms: the recording stops `PAD_MS` after it.
     pub until: Option<u64>,
+    /// The link dies with the connection (a Stalker portal's): each reconnect
+    /// asks the page for a new one first.
+    pub expires: bool,
 }
 
 /// What `schedule` is given: the programme's own times, Unix ms.
@@ -339,6 +342,11 @@ pub struct Config {
     pub after_write: Option<OnFile>,
     /// How often the schedule is looked at.
     pub sched_tick: Duration,
+    /// Told a recording's id when its link has to be asked for again. The page
+    /// answers with `set_url`.
+    pub want_link: Arc<dyn Fn(&str) + Send + Sync>,
+    /// How long a reconnect waits for that answer before it tries the old link.
+    pub link_wait: Duration,
 }
 
 impl Config {
@@ -360,6 +368,8 @@ impl Config {
             repack: false,
             after_write: None,
             sched_tick: Duration::from_secs(1),
+            want_link: Arc::new(|_| {}),
+            link_wait: Duration::from_secs(5),
         }
     }
 }
@@ -735,6 +745,8 @@ struct Source {
     hls: bool,
     /// The link now. `rec_set_url` changes it; a reconnect reads it.
     url: Arc<Mutex<String>>,
+    /// A reconnect asks the page for a new link first (`Spec::expires`).
+    expires: bool,
     agent: Option<String>,
     ffmpeg: PathBuf,
     read_idle: Duration,
@@ -1314,6 +1326,7 @@ impl Rec {
         let source = Source {
             hls: is_hls(&spec.url),
             url: Arc::new(Mutex::new(spec.url)),
+            expires: spec.expires,
             agent: spec.user_agent,
             ffmpeg: ffmpeg.clone(),
             read_idle: self.cfg.read_idle,
@@ -1391,7 +1404,7 @@ impl Rec {
             let mut stop = stop_rx;
             let mut stdin = stdin;
             let ended = this
-                .pump(conn, &source, &mut stdin, &mut child, &mut stop)
+                .pump(conn, &source, &id, &mut stdin, &mut child, &mut stop)
                 .await;
             // Closing the pipe is what tells ffmpeg to finish the file.
             drop(stdin);
@@ -1411,6 +1424,7 @@ impl Rec {
         &self,
         mut conn: Conn,
         source: &Source,
+        id: &str,
         stdin: &mut ChildStdin,
         child: &mut Child,
         stop: &mut Stop,
@@ -1438,7 +1452,7 @@ impl Rec {
                 // The stream broke or ended. A live one does not end, so ask again.
                 Either::Left(_) => {
                     let since = *down_since.get_or_insert_with(Instant::now);
-                    match self.reconnect(source, since, stop).await {
+                    match self.reconnect(source, id, since, stop).await {
                         Ok(c) => conn = c,
                         Err(ended) => return ended,
                     }
@@ -1454,6 +1468,7 @@ impl Rec {
     async fn reconnect(
         &self,
         source: &Source,
+        id: &str,
         down_since: Instant,
         stop: &mut Stop,
     ) -> Result<Conn, Ended> {
@@ -1472,12 +1487,31 @@ impl Rec {
             if let Either::Left(why) = first(stopped(stop), tokio::time::sleep(wait)).await {
                 return Err(Ended::Stopped(why));
             }
+            if source.expires {
+                self.fresh_link(source, id, stop).await?;
+            }
             match first(stopped(stop), source.connect()).await {
                 Either::Left(why) => return Err(Ended::Stopped(why)),
                 Either::Right(Ok(c)) => return Ok(c),
                 Either::Right(Err(_)) => {}
             }
         }
+    }
+
+    /// Ask the page for a new link and wait up to `link_wait` for `set_url`.
+    /// No answer, or the same link, and the old one is tried. Err is a stop
+    /// that came first.
+    async fn fresh_link(&self, source: &Source, id: &str, stop: &mut Stop) -> Result<(), Ended> {
+        let before = lock(&source.url).clone();
+        (self.cfg.want_link)(id);
+        let by = Instant::now() + self.cfg.link_wait;
+        while Instant::now() < by && *lock(&source.url) == before {
+            let nap = tokio::time::sleep(Duration::from_millis(50));
+            if let Either::Left(why) = first(stopped(stop), nap).await {
+                return Err(Ended::Stopped(why));
+            }
+        }
+        Ok(())
     }
 
     /// The writer's input is closed: let ffmpeg finish the file (killed after
@@ -2698,9 +2732,14 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 static REC: OnceLock<Arc<Rec>> = OnceLock::new();
 
 /// Open the index and keep the recorder for the run. Once; the first wins.
-pub fn init(index: PathBuf, emit: Arc<dyn Fn(&Record) + Send + Sync>) {
+pub fn init(
+    index: PathBuf,
+    emit: Arc<dyn Fn(&Record) + Send + Sync>,
+    want_link: Arc<dyn Fn(&str) + Send + Sync>,
+) {
     let cfg = Config {
         repack: true,
+        want_link,
         ..Config::app(emit)
     };
     let _ = REC.set(Rec::open(index, cfg));
@@ -3047,6 +3086,7 @@ mod tests {
                 folder: self.out.clone(),
                 id: None,
                 until: None,
+                expires: false,
             }
         }
 
@@ -3737,6 +3777,96 @@ mod tests {
         // Only a link that could be played, and only for a recording that runs.
         assert!(b.rec.set_url(&id, "http://127.0.0.1/x.ts").is_err());
         assert!(b.rec.set_url("nope", "http://127.0.0.1/x.ts").is_err());
+    }
+
+    /// A Bench whose page, when asked, records the id it was asked about.
+    fn linked(tag: &str, wait_ms: u64) -> (Bench, Arc<Mutex<Vec<String>>>) {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let b = Bench::new(tag, |c| {
+            c.retry = vec![Duration::from_millis(300)];
+            c.steady = Duration::from_millis(300);
+            c.link_wait = Duration::from_millis(wait_ms);
+            c.want_link = Arc::new(move |id| lock(&seen).push(id.to_string()));
+        });
+        (b, asked)
+    }
+
+    fn start_expiring(b: &Bench, url: &str, expires: bool) -> String {
+        let spec = Spec {
+            expires,
+            ..b.spec(url)
+        };
+        b.block(b.rec.start(spec)).expect("started")
+    }
+
+    #[test]
+    fn a_reconnect_for_an_expiring_link_asks_for_one_and_uses_the_one_set() {
+        // The old link dies with the connection; only the new one plays.
+        let served = Arc::new(AtomicUsize::new(0));
+        let n = served.clone();
+        let fake = serve(
+            move |r| match (r.path.as_str(), n.fetch_add(1, Ordering::SeqCst)) {
+                ("/old.ts", 0) => breaks(0.0, 3.0, 0),
+                ("/new.ts", 1) => stream(5.0, 8.0),
+                _ => Reply::Status(404),
+            },
+        );
+        let (b, asked) = linked("asks", 10_000);
+        let id = start_expiring(&b, &format!("{}/old.ts", fake.base), true);
+        until("the page to be asked", 20, || !lock(&asked).is_empty());
+        assert_eq!(lock(&asked)[0], id);
+        // Nothing was tried on the old link while the page was asked.
+        assert_eq!(fake.hits("/old.ts"), 1);
+        b.rec
+            .set_url(&id, &format!("{}/new.ts", fake.base))
+            .unwrap();
+        until("the new link to be played", 20, || fake.hits("/new.ts") >= 1);
+        b.wait_still(&id);
+        let done = b.stop(&id);
+        assert_eq!(done.status, Status::Done, "{done:?}");
+        near(&check(Path::new(&done.path)), 6.0);
+        assert_eq!(fake.hits("/old.ts"), 1, "the old link was asked for again");
+    }
+
+    #[test]
+    fn a_reconnect_with_no_new_link_in_time_falls_back_to_the_old_one() {
+        let served = Arc::new(AtomicUsize::new(0));
+        let n = served.clone();
+        let fake = serve(move |r| match (r.path.as_str(), n.fetch_add(1, Ordering::SeqCst)) {
+            ("/old.ts", 0) => breaks(0.0, 3.0, 0),
+            ("/old.ts", 1) => stream(5.0, 8.0),
+            _ => Reply::Status(404),
+        });
+        let (b, asked) = linked("falls-back", 300);
+        let id = start_expiring(&b, &format!("{}/old.ts", fake.base), true);
+        until("the old link to be tried again", 30, || {
+            fake.hits("/old.ts") >= 2
+        });
+        assert!(!lock(&asked).is_empty());
+        b.wait_still(&id);
+        let done = b.stop(&id);
+        assert_eq!(done.status, Status::Done, "{done:?}");
+        near(&check(Path::new(&done.path)), 6.0);
+    }
+
+    #[test]
+    fn a_link_that_does_not_expire_is_never_asked_for() {
+        let served = Arc::new(AtomicUsize::new(0));
+        let n = served.clone();
+        let fake = serve(move |_| match n.fetch_add(1, Ordering::SeqCst) {
+            0 => breaks(0.0, 3.0, 0),
+            1 => stream(5.0, 8.0),
+            _ => Reply::Status(404),
+        });
+        let (b, asked) = linked("never-asks", 10_000);
+        let id = start_expiring(&b, &format!("{}/live.ts", fake.base), false);
+        until("the stream to be asked again", 20, || {
+            fake.hits("/live.ts") >= 2
+        });
+        b.wait_still(&id);
+        b.stop(&id);
+        assert!(lock(&asked).is_empty(), "{:?}", lock(&asked));
     }
 
     #[test]

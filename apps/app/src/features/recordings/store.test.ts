@@ -9,6 +9,8 @@ const tauriRecStart = vi.fn((_a: unknown) => Promise.resolve("r2"));
 const tauriRecBufferStart = vi.fn((_a: unknown) => Promise.resolve("buf"));
 const tauriRecStop = vi.fn((id: string) => Promise.resolve(rec({ id, status: "done", endedAt: 9 })));
 const tauriRecDelete = vi.fn((_id: string) => Promise.resolve());
+let askLink: (id: string) => void = () => {};
+const tauriRecSetUrl = vi.fn((_id: string, _url: string) => Promise.resolve());
 const tauriRecSchedule = vi.fn((_a: unknown) => Promise.resolve(rec({ id: "s1", status: "scheduled" })));
 // claim.ts brings the playlists with it; what the store hands it is the subject here.
 const claimDue = vi.fn((_r: RecRecord) => Promise.resolve());
@@ -19,6 +21,11 @@ vi.mock("../../lib/tauri", () => ({
     emit = cb;
     return Promise.resolve(() => {});
   },
+  onRecLink: (cb: (id: string) => void) => {
+    askLink = cb;
+    return Promise.resolve(() => {});
+  },
+  tauriRecSetUrl: (id: string, url: string) => tauriRecSetUrl(id, url),
   tauriRecList: () => tauriRecList(),
   tauriRecStart: (a: unknown) => tauriRecStart(a),
   tauriRecBufferStart: (a: unknown) => tauriRecBufferStart(a),
@@ -61,6 +68,7 @@ beforeEach(() => {
   tauriRecStop.mockClear();
   tauriRecDelete.mockClear();
   tauriRecSchedule.mockClear();
+  tauriRecSetUrl.mockClear();
   claimDue.mockClear();
 });
 
@@ -185,6 +193,43 @@ describe("the store", () => {
     expect(id).toBe("r2");
     expect(tauriRecList).toHaveBeenCalledTimes(1);
     expect(s.list().map((r) => r.id)).toEqual(["r2"]);
+    s.close();
+  });
+
+  it("hands native a new link when it asks for one, for a link that expires", async () => {
+    const s = await fresh();
+    const renew = vi.fn(() => Promise.resolve("http://portal/new.ts"));
+    await s.mod.startRecording({ url: "http://x/1", channel: "BBC One", playlistId: "p1" }, renew);
+    expect(tauriRecStart).toHaveBeenCalledWith(expect.objectContaining({ expires: true }));
+    askLink("r2");
+    await flush();
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(tauriRecSetUrl).toHaveBeenCalledWith("r2", "http://portal/new.ts");
+    // Another recording's ask, and one that was started without a renewal, are not its business.
+    askLink("other");
+    await flush();
+    expect(tauriRecSetUrl).toHaveBeenCalledTimes(1);
+    // A finished recording is forgotten.
+    emit(rec({ id: "r2", status: "done", endedAt: 9 }));
+    askLink("r2");
+    await flush();
+    expect(renew).toHaveBeenCalledTimes(1);
+    s.close();
+  });
+
+  it("says nothing to native when the new link cannot be made, and asks for no renewal otherwise", async () => {
+    const s = await fresh();
+    await s.mod.startRecording({ url: "http://x/1", channel: "BBC One", playlistId: "p1" });
+    expect(tauriRecStart).toHaveBeenCalledWith({ url: "http://x/1", channel: "BBC One", playlistId: "p1" });
+    askLink("r2");
+    await flush();
+    await s.mod.startRecording(
+      { url: "http://x/2", channel: "BBC Two", playlistId: "p1" },
+      () => Promise.reject("portal down"),
+    );
+    askLink("r2");
+    await flush();
+    expect(tauriRecSetUrl).not.toHaveBeenCalled();
     s.close();
   });
 

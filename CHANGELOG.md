@@ -2,6 +2,27 @@
 
 What's new in the BlammyTV desktop app, newest first.
 
+## 1.2.18: Fixes from a code review
+
+- **Open in VLC is safer.** VLC no longer plays a list of files a stream
+  link hands back, which a bad link could use to get your Windows sign-in
+  sent to someone else's server. VLC also stops keeping your provider's
+  links, which carry your login, in its Recent list.
+- **A finished Jellyfin episode stays finished** if your server was
+  restarting at the moment it ended. The app tells it again at the next
+  sync.
+- **A cleared Continue Watching card stays cleared** when AIOStreams,
+  Jellyfin or Trakt didn't answer at the time.
+- **A playlist that answers with no channels keeps its last ones**, so a
+  bad minute on your provider no longer empties your Multi-View.
+- **Stalker recordings get a fresh link** when they reconnect, so a long
+  recording doesn't stop when the first link expires.
+- **Huge guides no longer freeze the app** for about a second on every
+  refresh and launch. Stalker portals that load a page at a time load
+  faster and no longer drop channels past the 2,800th in a category.
+- **Sports dates are in English** like the rest of the app, whatever your
+  Windows language.
+
 ## 1.2.17: Darts in Sports
 
 - **Follow PDC darts in Sports.** Search Darts or PDC in the Leagues list.

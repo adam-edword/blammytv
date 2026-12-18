@@ -1,6 +1,7 @@
 import { formatWhen } from "../../lib/time";
 import type { Channel, Programme } from "../live/model";
 import { resolveStreamUrl, streamUserAgent } from "../live/stream";
+import { renewalFor } from "./renewal";
 import { loadClockFormat } from "../settings/clockFormat";
 import { loadRecordingsFolder } from "../settings/recordingsFolder";
 import { plainError, startFailure } from "./format";
@@ -54,15 +55,18 @@ export async function recordProgramme(
     if (on) {
       const url = await resolveStreamUrl(channel);
       if (!url) throw "there is no link for this channel";
-      await startRecording({
-        url,
-        userAgent: streamUserAgent(channel.id),
-        channel: channel.name,
-        programme: programme.title,
-        playlistId,
-        folder: loadRecordingsFolder(),
-        until: end,
-      });
+      await startRecording(
+        {
+          url,
+          userAgent: streamUserAgent(channel.id),
+          channel: channel.name,
+          programme: programme.title,
+          playlistId,
+          folder: loadRecordingsFolder(),
+          until: end,
+        },
+        renewalFor(channel),
+      );
       return `Recording ${programme.title}.`;
     }
     await scheduleRecording({
