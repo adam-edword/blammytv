@@ -154,6 +154,10 @@ export function useDirectOverlay(
     lastTime: null as TimeInfo | null,
     seekHold: null as SeekHold | null,
     buffering: false,
+    /** mpv's position on the last poll, and how many polls in a row it has
+     * moved forward by a play's worth: what overrules a stale `buffering`. */
+    bufPos: null as number | null,
+    bufMoving: 0,
     seekable: true,
     /** demuxer-cache-duration while known to be AT the live edge. Set once
      * per stream, on the first reading after the picture is up. */
@@ -204,6 +208,8 @@ export function useDirectOverlay(
     s.failedRun = 0;
     s.failedFired = false;
     s.buffering = false;
+    s.bufPos = null;
+    s.bufMoving = 0;
     s.seekable = true;
     s.edgeBaseline = null;
     s.presentedAt = 0;
@@ -262,6 +268,8 @@ export function useDirectOverlay(
     let timer = 0;
     let stopped = false;
     const tick = () => {
+      // A read that never answers stops this poll, and the chrome with it.
+      const slow = window.setTimeout(() => console.warn("[player] status has not answered in 5s"), 5000);
       tauriMpvStatus()
         .then((st) => {
           // An answer about the stream before a switch: its `presenting`
@@ -361,8 +369,18 @@ export function useDirectOverlay(
           // getBuffering in overlayApi. Older Rust builds omit both fields,
           // and `undefined` reads as not-buffering / seekable, which is the
           // pre-existing behaviour exactly.
-          const buf = !!st.buffering;
+          // A clock that moves is a picture that moves. Adam (1.2.18): the
+          // pulse sometimes stayed over a film that had started playing again.
+          // Not reproduced here, so whatever kept the flag up, two polls in a
+          // row of the position moving forward by a play's worth (not a seek's
+          // jump) take the pulse down, and each edge is logged.
+          const p = st.pos ?? null;
+          const step = p != null && s.bufPos != null ? p - s.bufPos : 0;
+          s.bufMoving = step > 0.1 && step < 3 ? s.bufMoving + 1 : 0;
+          s.bufPos = p;
+          const buf = !!st.buffering && s.bufMoving < 2;
           if (buf !== s.buffering) {
+            console.info(`[player] buffering ${buf ? "on" : "off"} at ${p?.toFixed(1) ?? "?"}s (mpv says ${!!st.buffering})`);
             s.buffering = buf;
             s.bufferingCbs.forEach((cb) => cb(buf));
           }
@@ -404,6 +422,7 @@ export function useDirectOverlay(
         })
         .catch(() => {})
         .finally(() => {
+          window.clearTimeout(slow);
           if (stopped) return;
           timer = window.setTimeout(tick, statusPollMs(s.loading, s.dead));
         });

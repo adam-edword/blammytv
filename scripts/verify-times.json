@@ -5,6 +5,7 @@
  "verify-aniskip-chip": 14,
  "verify-appearance": 9,
  "verify-armed": 9,
+ "verify-buffering": 25,
  "verify-classic": 60,
  "verify-classic-chrome": 60,
  "verify-classic-guide": 15,

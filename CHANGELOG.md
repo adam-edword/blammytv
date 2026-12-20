@@ -2,6 +2,11 @@
 
 What's new in the BlammyTV desktop app, newest first.
 
+## 1.2.19: The buffering icon goes away once playback is back
+
+- **The buffering icon no longer stays over a film or show that has
+  started playing again.** Once the picture is moving, it goes.
+
 ## 1.2.18: Fixes from a code review
 
 - **Open in VLC is safer.** VLC no longer plays a list of files a stream
