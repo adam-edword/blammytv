@@ -222,7 +222,9 @@ const wantMin = onNow ? Math.ceil((onNow.end - nowMs) / 60_000) : NaN;
 check("  and the time left, as the guide has it", Math.abs(leftMin - wantMin) <= 1 && /^(\d+ hr )?(\d+ min )?left$|min left$|hr left$/.test(/(\d+ (hr|min)[a-z0-9 ]*left)/.exec(card3Text)?.[1] ?? ""), `${leftMin} vs ${wantMin}`);
 const filled = await card3.locator(".mg-prog i").evaluate((el) => parseFloat(el.style.width));
 const wantPct = onNow ? Math.round(((nowMs - onNow.start) / (onNow.end - onNow.start)) * 100) : NaN;
-check("  and its bar is how far in it is", Math.abs(filled - wantPct) <= 2 && filled > 0, `${filled} vs ${wantPct}`);
+// `filled > 0` is the guard against a bar stuck at nothing, and it can't apply
+// in the first minute of a programme, when the right answer IS 0 (CI, 1.2.19).
+check("  and its bar is how far in it is", Math.abs(filled - wantPct) <= 2 && (filled > 0 || wantPct === 0), `${filled} vs ${wantPct}`);
 await shot("strip");
 
 // A long list draws a window of itself.
