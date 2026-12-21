@@ -52,8 +52,8 @@ struct Lib {
     set_option_string: FnSetOptionString,
     initialize: FnInitialize,
     command: FnCommand,
-    /// Only the buffer recording needs it (`dump_cache_start`), so a libmpv
-    /// without it still plays.
+    /// Only `send_async` needs it (the buffer recording, Jellyfin's
+    /// subtitles), so a libmpv without it still plays.
     command_async: Option<FnCommandAsync>,
     set_property_string: FnSetPropertyString,
     get_property_string: FnGetPropertyString,
@@ -382,9 +382,27 @@ unsafe fn run_command(l: &Lib, h: Handle, words: &[CString]) -> bool {
     (l.command)(h, args.as_ptr()) >= 0
 }
 
+/// Send one prepared command to the in-app player without waiting for it.
+/// Whether mpv took it; its answer is an event nobody reads. Those pile up,
+/// and at 1000 unread mpv refuses every async command, so they are emptied
+/// first. Call with PLAYER held: mpv allows one thread in `wait_event`.
+unsafe fn send_async(l: &Lib, h: Handle, id: u64, words: &[CString]) -> bool {
+    let Some(command_async) = l.command_async else {
+        return false;
+    };
+    while !matches!(
+        (*(l.wait_event)(h, 0.0)).event_id,
+        MPV_EVENT_NONE | MPV_EVENT_SHUTDOWN
+    ) {}
+    let mut args: Vec<*const c_char> = words.iter().map(|w| w.as_ptr()).collect();
+    args.push(std::ptr::null());
+    command_async(h, id, args.as_ptr()) >= 0
+}
+
 /// Add the in-app player's Jellyfin subtitles once the file has loaded, on a
-/// thread of their own: `sub-add` fetches the file inside mpv's core and
-/// waits for it, which must not hold up a caller on the UI thread. It looks at
+/// thread of their own. `sub-add` waits for the file to download, up to a
+/// minute, so it is sent async: waiting here would hold the PLAYER lock, and
+/// with it every poll and button of the player. It looks at
 /// the player every `POLL_MS` (the rule is mpvsubs.rs `next_step`) and adds
 /// them to the file they belong to, or to nothing. Each command is checked
 /// against `SUB_GEN` under the PLAYER lock. A failure to add one is logged by
@@ -425,13 +443,13 @@ fn add_subtitles_when_loaded(gen: u64, url: String, commands: Vec<Vec<CString>>)
         let (Some(p), Some(l)) = (g.as_ref(), LIB.get()) else {
             return;
         };
-        if unsafe { run_command(l, p.0, words) } {
+        if unsafe { send_async(l, p.0, 0, words) } {
             added += 1;
         } else {
             log::warn!("[jellyfin] subtitle {} of {} was not added", n + 1, commands.len());
         }
     }
-    log::info!("[jellyfin] {added} of {} external subtitles added", commands.len());
+    log::info!("[jellyfin] {added} of {} external subtitles asked for", commands.len());
 }
 
 /// What Settings → Playback has asked of mpv that holds for every file:
@@ -677,6 +695,9 @@ pub fn play_popout(
         set("audio-channels", prefs.audio);
         set("sub-scale", &prefs.sub_scale.to_string());
         set("title", "BlammyTV — Popout");
+        // On by default: a dead link would be handed, login and all, to a
+        // yt-dlp the PC has, which asks the provider again.
+        set("ytdl", "no");
         // A live stream is cached on disk here too, so a pause in the
         // pop-out can last hours. It is its own instance, so nothing from the
         // window's player carries over: all of it is said here. A film keeps
@@ -935,6 +956,7 @@ fn ensure_player(wid: isize) -> Result<(), String> {
         // shows nowhere else. "Player" keeps it apart from the other
         // "BlammyTV" entry Windows lists.
         set("title", "BlammyTV Player");
+        set("ytdl", "no"); // see play_popout
         set("terminal", "no");
         // THE BACK BUFFER, which is what makes a short back-seek instant or
         // a fresh HTTP range request against the user's debrid account.
@@ -1405,11 +1427,9 @@ pub fn reload_live() {
     // The reload opens a new file, so a new cache file: back on disk if the
     // guard had taken the last one off (and still under the limits).
     apply_cache(true);
-    // get_property locks PLAYER and releases before we re-lock below.
-    let url = match get_property("path") {
-        Some(u) => u,
-        None => return,
-    };
+    // Not mpv's `path`: that is gone once the stream has ended or failed to
+    // open, which is when Retry and the watchdog call this.
+    let Some(url) = loaded_url() else { return };
     // The same file with the agent it was opened with: its playlist's, or none.
     // The property is still what `play_wid` set, so this changes nothing today;
     // it is said here so a reload can never go out as another playlist's.
@@ -1503,12 +1523,7 @@ pub fn dump_cache_start(path: &str) -> Result<(), String> {
     let (Some(p), Some(l)) = (g.as_ref(), LIB.get()) else {
         return Err("no player".into());
     };
-    let Some(command_async) = l.command_async else {
-        return Err("this libmpv cannot record the buffer".into());
-    };
-    let mut args: Vec<*const c_char> = words.iter().map(|w| w.as_ptr()).collect();
-    args.push(std::ptr::null());
-    if unsafe { command_async(p.0, DUMP_ID, args.as_ptr()) } < 0 {
+    if !unsafe { send_async(l, p.0, DUMP_ID, &words) } {
         return Err("the player would not record".into());
     }
     Ok(())

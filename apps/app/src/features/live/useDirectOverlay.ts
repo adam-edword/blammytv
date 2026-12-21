@@ -380,7 +380,7 @@ export function useDirectOverlay(
           s.bufPos = p;
           const buf = !!st.buffering && s.bufMoving < 2;
           if (buf !== s.buffering) {
-            console.info(`[player] buffering ${buf ? "on" : "off"} at ${p?.toFixed(1) ?? "?"}s (mpv says ${!!st.buffering})`);
+            console.warn(`[player] buffering ${buf ? "on" : "off"} at ${p?.toFixed(1) ?? "?"}s (mpv says ${!!st.buffering})`);
             s.buffering = buf;
             s.bufferingCbs.forEach((cb) => cb(buf));
           }

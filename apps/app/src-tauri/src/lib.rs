@@ -619,10 +619,9 @@ fn mpv_frost_rect(x0: f64, y0: f64, x1: f64, y1: f64) {
 /// this is only ever invoked on the rare paths (first presented frame, and the
 /// watchdog's escalation) where the answer is worth the cost.
 ///
-/// It exists to settle four questions the code cannot answer by inspection:
-///   - is `path` still set when a stream dies? `reload_live()` early-returns
-///     without it, which would make the live watchdog's "reconnecting" pass
-///     and the dead card's Retry silent no-ops.
+/// It exists to settle three questions the code cannot answer by inspection
+/// (a fourth is answered, from mpv's source: `path` is gone once a stream has
+/// died, so `reload_live` keeps its own copy of the address):
 ///   - does a death arrive as `idle-active` or `eof-reached`? (Same question,
 ///     other side: idle means the file unloaded and `path` is gone.)
 ///   - do real sources report `duration`? The completion-vs-death guard leans
@@ -639,8 +638,7 @@ fn mpv_diag() -> String {
         // the user's credentials in it (Xtream puts them in the path,
         // Stalker a play token), and this whole object is console.info'd on
         // every successful tune, which is exactly what ends up pasted into
-        // a bug report. The only question asked of it is whether reload_live
-        // has anything to reload.
+        // a bug report. All that is asked is whether a file is loaded.
         "has-path": p("path") != "<none>",
         "core-idle": p("core-idle"),
         "idle-active": p("idle-active"),

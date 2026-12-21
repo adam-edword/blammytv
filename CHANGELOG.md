@@ -2,6 +2,18 @@
 
 What's new in the BlammyTV desktop app, newest first.
 
+## 1.2.20: Player fixes
+
+- **Retry works on a dead live channel.** When a stream had ended or never
+  opened, Retry and the automatic reconnect did nothing until you left the
+  channel and came back.
+- **Jellyfin subtitles no longer freeze the player** while your server is
+  slow to send them.
+- **Recording what's on screen keeps working after a long session.** It
+  stopped after about a hundred channel changes until a restart.
+- **A dead link stays inside the app.** If yt-dlp was installed on your PC,
+  a link that didn't open was handed to it, login included.
+
 ## 1.2.19: The buffering icon goes away once playback is back
 
 - **The buffering icon no longer stays over a film or show that has
