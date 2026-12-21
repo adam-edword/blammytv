@@ -2,7 +2,7 @@
 // real services/keybox API (POST /validate, GET /payload/:id) with CORS
 // open — the app calls it cross-origin from localhost:4173.
 //
-//   node scripts/fake-keybox.mjs        → keybox on :8085
+//   node old/themes/scripts/fake-keybox.mjs        → keybox on :8085
 //
 // Known test keys (see scripts/verify-license.mjs for the full E2E):
 //   BTV-TEST-PASS-0000-0000 → ok, pass:true,  entitled to terminal + ember

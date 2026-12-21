@@ -73,11 +73,11 @@ export default tseslint.config(
     rules: { "react-refresh/only-export-components": "off" },
   },
 
-  // Node ESM scripts (build helpers, this config, the fake test panels,
-  // the website builder) and the keybox service (node server + its scripts
+  // Node ESM scripts (build helpers, this config, the fake test panels)
+  // and the keybox service (node server + its scripts
   // and tests — all ESM via "type": "module").
   {
-    files: ["*.mjs", "scripts/**/*.mjs", "website/**/*.mjs", "services/**/*.{js,mjs}"],
+    files: ["*.mjs", "scripts/**/*.mjs", "services/**/*.{js,mjs}"],
     languageOptions: { globals: { ...globals.node } },
     rules: {
       // Same _-prefix escape hatch the TS side gets: express error middleware

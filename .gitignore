@@ -33,7 +33,6 @@ dist-ssr/
 # the fallback Vulkan loader and its licence (scripts/fetch-vulkan.mjs)
 **/src-tauri/vulkan/
 /libmpv-2.dll
-website/landing.html
 
 # tauri generated output (android project + capability schemas; regenerated
 # by `tauri android init` / build — not source)

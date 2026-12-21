@@ -45,7 +45,6 @@ const SERVERS = [
   { name: "fake-panel", port: 8081, probe: "/player_api.php?username=u&password=p" },
   { name: "fake-stalker", port: 8083, probe: "/", env: { LAX: "1" } },
   { name: "fake-aio", port: 8084, probe: "/manifest.json" },
-  { name: "fake-keybox", port: 8085, probe: "/" },
   { name: "fake-jellyfin", port: 8196, probe: "/System/Info/Public" },
 ];
 

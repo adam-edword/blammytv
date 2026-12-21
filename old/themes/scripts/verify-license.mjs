@@ -11,7 +11,7 @@
 //
 // Run:
 //   1. build the app, then from apps/app: `pnpm preview --port 4173`
-//   2. `node scripts/fake-keybox.mjs &`                  (keybox on :8085)
+//   2. `node old/themes/scripts/fake-keybox.mjs &`                  (keybox on :8085)
 //   3. PW_FROM=<dir-containing-playwright-core>/x.js node scripts/verify-license.mjs
 import { createRequire } from "node:module";
 const req = createRequire(process.env.PW_FROM ?? import.meta.url);
