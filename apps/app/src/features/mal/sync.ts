@@ -3,7 +3,7 @@ import { ensureIndex, ensureKitsuIndex, looksAnime, malEpisodeOf, malFilmOf } fr
 import type { VodItem } from "../stream/model";
 import { EPISODE_WATCHED, FILM_WATCHED } from "../stream/watched";
 import { describe, malJson, malRequest, malStatus } from "./client";
-import { loadMal, MAL_SYNCED, saveMal } from "./store";
+import { forgetCount, loadMal, MAL_SYNCED, saveMal } from "./store";
 
 /**
  * MyAnimeList, both ways (plan 021):
@@ -154,9 +154,13 @@ let running: Promise<void> | null = null;
 export function syncMal(): Promise<void> {
   running ??= (async () => {
     if (!(await malStatus()).connected) return;
+    // A sign-out while this pass waits on MAL: write nothing back into the
+    // store it just cleared (the old counts would come back as ticks).
+    const gen = forgetCount();
     try {
       for (const [mal, ep] of Object.entries(loadMal().pending)) {
         if (await pushProgress(Number(mal), ep)) {
+          if (forgetCount() !== gen) return;
           // Only what went: a later episode queued while this one was out
           // stays for the next sync.
           const { pending } = loadMal();
@@ -175,6 +179,7 @@ export function syncMal(): Promise<void> {
           // asked.
           nsfw: "true",
         });
+        if (forgetCount() !== gen) return;
         if (!r.data) throw new Error(describe(r.reply));
         for (const e of r.data.data ?? []) {
           const n = e.list_status?.num_episodes_watched ?? 0;
@@ -184,6 +189,7 @@ export function syncMal(): Promise<void> {
       }
       saveMal({ counts, lastSync: Date.now(), problem: null });
     } catch (err) {
+      if (forgetCount() !== gen) return;
       saveMal({ problem: err instanceof Error ? err.message : String(err) });
     }
     window.dispatchEvent(new Event(MAL_SYNCED));

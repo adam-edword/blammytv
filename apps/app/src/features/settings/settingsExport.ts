@@ -1,6 +1,7 @@
 import { APP_VERSION } from "../../lib/version";
 import { isEnvelope, readRaw, writeRaw, type Envelope } from "../../lib/storage";
 import { hasTokenRun } from "../../lib/scrub";
+import { TRAKT_LIST } from "../stream/lists";
 
 /**
  * Export and Import settings (plan 025, P4c): which of the app's stored keys
@@ -426,6 +427,23 @@ function withoutKeyedArtIn(key: string, env: Envelope<unknown>): Envelope<unknow
   return env;
 }
 
+/** The lists envelope without the Trakt Watchlist (`__trakt`). It is the
+ * connected account's, and the sync's agreed copy of it stays on this PC: a
+ * file's copy would read as titles removed here and delete them from Trakt. */
+function withoutTraktList(env: Envelope<unknown>): Envelope<unknown> {
+  return Array.isArray(env.data) ? { v: env.v, data: env.data.filter((l) => !(isRecord(l) && l.id === TRAKT_LIST)) } : env;
+}
+
+/** A file's lists as they are written here: any `__trakt` in the file dropped
+ * and this PC's own kept, so an import never carries one account's Trakt
+ * Watchlist onto another (or an empty one over the agreed copy). */
+function withThisPcsTraktList(file: Envelope<unknown>): unknown {
+  if (!Array.isArray(file.data)) return file.data;
+  const mine = storedEnvelope("lists")?.data;
+  const own = Array.isArray(mine) ? mine.filter((l) => isRecord(l) && l.id === TRAKT_LIST) : [];
+  return [...withoutTraktList(file).data as unknown[], ...own];
+}
+
 /** A stored key as an envelope, or null if there is none or it is not one. */
 function storedEnvelope(key: string): Envelope<unknown> | null {
   const raw = readRaw(key);
@@ -453,7 +471,9 @@ export function buildSettingsFile(opts: { logins: boolean; now?: Date }): Settin
   for (const g of groups)
     for (const k of KEY_GROUPS[g] as readonly string[]) {
       const env = storedEnvelope(k);
-      if (env) keys[k] = opts.logins ? env : withoutKeyedArtIn(k, env);
+      if (!env) continue;
+      const shown = k === "lists" ? withoutTraktList(env) : env;
+      keys[k] = opts.logins ? shown : withoutKeyedArtIn(k, shown);
     }
   return {
     app: FILE_APP,
@@ -537,7 +557,8 @@ export function applySettingsFile(text: string): Imported {
     if (!group || group === "never") continue;
     if (WITH_BOX.includes(group) && !parsed.includesLogins) continue;
     if (!isEnvelope(value)) continue;
-    todo.push({ key, raw: JSON.stringify({ v: value.v, data: value.data }) });
+    const data = key === "lists" ? withThisPcsTraktList(value) : value.data;
+    todo.push({ key, raw: JSON.stringify({ v: value.v, data }) });
   }
   if (todo.length === 0) return { ok: false, reason: NOTHING_TO_IMPORT };
   const before = todo.map(({ key }) => ({ key, raw: readRaw(key) }));

@@ -13,16 +13,25 @@ vi.stubGlobal("localStorage", {
 vi.stubGlobal("window", { dispatchEvent: () => true, addEventListener: () => {}, removeEventListener: () => {} });
 vi.stubGlobal("CustomEvent", class {} as unknown as typeof CustomEvent);
 
+/** Run while MAL answers the list read: a sign-out in the middle of a sync. */
+let listHook: () => Promise<void> | void = () => {};
+
 /** The MAL writes the page made: [path, episodes]. */
 const patched: [string, string][] = [];
 vi.mock("./client", () => ({
   describe: () => "",
   malStatus: async () => ({ configured: true, connected: true }),
-  malJson: async () => ({
-    status: 200,
-    data: { num_episodes: 24, my_list_status: { num_episodes_watched: 0 } },
-    reply: { status: 200, body: "" },
-  }),
+  malJson: async (_method: string, path: string) => {
+    if (path === "/users/@me/animelist") {
+      await listHook();
+      return { status: 200, data: { data: [{ node: { id: 21 }, list_status: { num_episodes_watched: 5 } }] }, reply: { status: 200, body: "" } };
+    }
+    return {
+      status: 200,
+      data: { num_episodes: 24, my_list_status: { num_episodes_watched: 0 } },
+      reply: { status: 200, body: "" },
+    };
+  },
   malRequest: async (_method: string, path: string, form: Record<string, string>) => {
     patched.push([path, form.num_watched_episodes]);
     return { status: 200, body: "" };
@@ -99,5 +108,20 @@ describe("a MAL tick when the mapping can't load", () => {
     expect(patched).toEqual([]);
     await onFilmWatched("kitsu:3936");
     expect(patched).toEqual([["/anime/5114/my_list_status", "1"]]);
+  });
+});
+
+describe("signing out while a sync reads the list", () => {
+  it("writes nothing back into the store it just cleared", async () => {
+    const { syncMal } = await import("./sync");
+    const { forgetMal, loadMal } = await import("./store");
+    listHook = () => forgetMal();
+    await syncMal();
+    listHook = () => {};
+    expect(loadMal().counts).toEqual({});
+    expect(loadMal().lastSync).toBeNull();
+    // And a pass that is not overtaken still saves.
+    await syncMal();
+    expect(loadMal().counts).toEqual({ "21": 5 });
   });
 });

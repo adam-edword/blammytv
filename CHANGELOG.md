@@ -2,6 +2,24 @@
 
 What's new in the BlammyTV desktop app, newest first.
 
+## 1.2.23: Trakt and sync fixes
+
+- **Trakt shows all your history again.** Trakt now sends 100 titles at a
+  time and leaves the episodes out unless asked, so checkmarks past the first
+  100 went missing and episodes lost theirs. The first sync after this update
+  reads everything once.
+- **A big Trakt Watchlist syncs whole**, not just its first 100 titles.
+- **Importing a settings file no longer touches your Trakt Watchlist.** An
+  older file could remove titles from Trakt itself.
+- **Your place is kept when a service goes down mid-film.** AIOStreams,
+  Jellyfin or Trakt could move you back to the last spot they heard.
+- **A card you clear from Continue Watching stays cleared**, and comes back
+  if you watch more of it on another device.
+- Signing in to a different Trakt account no longer sends it the last
+  account's history.
+- Signing out of MyAnimeList during a sync no longer brings its checkmarks
+  back.
+
 ## 1.2.22: Recording fixes
 
 - **A channel that goes off air no longer fills your drive.** Some providers

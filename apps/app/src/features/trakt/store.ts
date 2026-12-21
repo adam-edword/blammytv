@@ -8,7 +8,10 @@
  */
 
 import { load, save } from "../../lib/storage";
-import type { HistoryBody } from "./history";
+import { loadLedger } from "../stream/watched";
+import { loadWatching, retiredFromContinue } from "../stream/watching";
+import { forgetUncleared } from "../stream/uncleared";
+import { withoutTicks, withQueued, type HistoryBody, type Ledger } from "./history";
 import type { Snapshot } from "./merge";
 
 export interface TraktLocal {
@@ -23,6 +26,15 @@ export interface TraktLocal {
   movies?: Record<string, number>;
   /** The first sync's push of what was watched here has been done. */
   pushedHistory?: boolean;
+  /** Watched was read in full (every page, with seasons). Absent on a store
+   * from before that, so the first sync on this version reads it once even
+   * when no stamp moved. */
+  watchedRead?: boolean;
+  /** Kept through a sign-out: the IMDb ticks and finished films (id → when)
+   * that account already had. The next first push leaves those out, since the
+   * ledger keeps them (plan 015 D3) and the next account may be another one.
+   * Dropped once that push is done. */
+  signedOut?: { ticks: Ledger; films: Record<string, number> };
   /** The last thing that went wrong, said plainly, for Settings. */
   problem?: string;
   /** Titles Trakt refused at a free account's cap, and the cap. */
@@ -48,10 +60,29 @@ export function saveTrakt(patch: Partial<TraktLocal>): TraktLocal {
 let forgets = 0;
 export const forgetCount = (): number => forgets;
 
+/** What the account being signed out of has. Not a watch still queued, which
+ * never reached it, and nothing new when its first push was never done: the
+ * ticks here are this PC's own, and signing back in must send them. */
+function hadByAccount(): TraktLocal["signedOut"] {
+  const local = loadTrakt();
+  if (!local.pushedHistory) return local.signedOut;
+  const queue = loadQueue();
+  const unsent = new Set(queue.flatMap((b) => (b.movies ?? []).map((m) => m.ids.imdb)));
+  return {
+    ticks: withoutTicks(Object.fromEntries(Object.entries(loadLedger()).filter(([id]) => /^tt\d+$/.test(id))), withQueued({}, queue)),
+    films: Object.fromEntries(
+      loadWatching()
+        .filter((e) => e.kind === "movie" && retiredFromContinue(e) && !unsent.has(e.id))
+        .map((e) => [e.id, e.at]),
+    ),
+  };
+}
+
 export function forgetTrakt(): void {
   forgets++;
-  save(KEY, VERSION, {});
+  save(KEY, VERSION, { signedOut: hadByAccount() });
   save(QUEUE, VERSION, []);
+  forgetUncleared("trakt");
 }
 
 /** Watches that finished while Trakt could not be reached, each sent later

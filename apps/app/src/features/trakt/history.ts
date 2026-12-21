@@ -15,7 +15,7 @@ import { episodeId, episodeRef, imdbOf, type TraktIds } from "./ids";
 /** `/sync/watched/shows`, the fields used. */
 export interface WatchedShow {
   show: { title?: string; year?: number; ids: TraktIds };
-  seasons?: { number: number; episodes: { number: number; last_watched_at?: string }[] }[];
+  seasons?: { number: number; episodes: { number: number; plays?: number; completed?: boolean; last_watched_at?: string }[] }[];
 }
 
 /** `/sync/watched/movies`, the fields used. */
@@ -45,8 +45,37 @@ export function ledgerFromTrakt(shows: readonly WatchedShow[]): Ledger {
     if (!id) continue;
     const eps: string[] = [];
     for (const season of s.seasons ?? [])
-      for (const e of season.episodes) eps.push(episodeId(id, season.number, e.number));
+      // Trakt documents no shape for `extended=progress`. Its other progress
+      // answer lists unwatched episodes too, so one marked so is not a tick.
+      for (const e of season.episodes)
+        if (e.completed !== false && e.plays !== 0) eps.push(episodeId(id, season.number, e.number));
     if (eps.length) out[id] = eps;
+  }
+  return out;
+}
+
+/** Trakt's ledger with this PC's specials (season 0) kept for the shows whose
+ * answer has none: `extended=progress` leaves specials out, and the plain
+ * answer has them, so without this a sync would wipe every special ticked here. */
+export function withSpecials(trakt: Ledger, shows: readonly WatchedShow[], local: Ledger): Ledger {
+  const out: Ledger = { ...trakt };
+  for (const s of shows) {
+    const id = s.show.ids.imdb && imdbOf(s.show.ids.imdb);
+    if (!id || (s.seasons ?? []).some((x) => x.number === 0)) continue;
+    const kept = (local[id] ?? []).filter((ep) => episodeRef(ep)?.season === 0);
+    if (kept.length) out[id] = [...(out[id] ?? []), ...kept];
+  }
+  return out;
+}
+
+/** The ledger without these ticks: what the first push leaves out when they
+ * were Trakt's account (store.ts `signedOut`). */
+export function withoutTicks(ledger: Ledger, drop: Ledger): Ledger {
+  const out: Ledger = {};
+  for (const [id, eps] of Object.entries(ledger)) {
+    const gone = new Set(drop[id] ?? []);
+    const left = eps.filter((ep) => !gone.has(ep));
+    if (left.length) out[id] = left;
   }
   return out;
 }

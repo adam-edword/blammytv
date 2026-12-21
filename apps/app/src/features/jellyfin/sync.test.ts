@@ -544,3 +544,68 @@ describe("a clear the server did not take (stream/uncleared.ts)", () => {
     expect(calls(`/UserItems/${EP2}/UserData`).filter((c) => c[2].body.PlaybackPositionTicks === 0)).toHaveLength(1);
   });
 });
+
+describe("a clear and a point from somewhere else (stream/uncleared.ts)", () => {
+  const card = (): WatchEntry => ({ id: SEV, kind: "series", title: "Severance", episodeId: `${SEV}:1:2`, posSec: 90, durSec: 300, at: 1, from: "jf" });
+  const KEY = `jf|${SEV}|${SEV}:1:2`;
+  const point = (at: string) => withData(item(EP2), { PlaybackPositionTicks: 90 * TICKS, LastPlayedDate: at });
+
+  it("a card cleared while a sync is reading comes back neither then nor on the next sync", async () => {
+    srv.resume = [point("2026-10-13T12:00:00.0000000Z")];
+    await syncJf();
+    expect(loadWatching()).toHaveLength(1);
+    // The server takes the clear, so no failure is kept: the sync under way read its Resume list before it.
+    let cleared = false;
+    srv.played = [withData(item(EP1), { Played: true })];
+    net.call.mockImplementation(async (method: string, path: string, opts?: { query?: Record<string, string> }) => {
+      if (method === "POST" && path === `/UserItems/${EP2}/UserData`) {
+        srv.resume = [];
+        return ok({});
+      }
+      const r = await serve(method, path, opts);
+      // The played list is read after Resume: clear the card in between.
+      if (!cleared && path === "/Items" && opts?.query?.IsPlayed === "true") {
+        cleared = true;
+        replaceWatching([]);
+        await forgetResume([card()]);
+      }
+      return r;
+    });
+    await syncJf();
+    expect(cleared).toBe(true);
+    expect(loadWatching()).toEqual([]);
+    await syncJf();
+    expect(loadWatching()).toEqual([]);
+    expect(loadUncleared()).toEqual([]);
+  });
+
+  it("a point made elsewhere after the clear comes in, and the retry does not delete it", async () => {
+    srv.resume = [point("2026-10-13T12:00:00.0000000Z")];
+    await syncJf();
+    replaceWatching([]);
+    net.call.mockImplementation((method: string, path: string, opts?: { query?: Record<string, string> }) =>
+      method === "POST" ? Promise.resolve(notOk(503)) : serve(method, path, opts),
+    );
+    await forgetResume([card()]);
+    expect(loadUncleared()).toEqual([KEY]);
+    // Watched on the TV after the clear.
+    srv.resume = [point(new Date(Date.now() + 3_600_000).toISOString())];
+    net.call.mockImplementation(serve);
+    await syncJf();
+    expect(loadWatching().map((e) => e.id)).toEqual([SEV]);
+    expect(loadUncleared()).toEqual([]);
+    expect(calls(`/UserItems/${EP2}/UserData`)).toHaveLength(1);
+  });
+
+  it("signing out drops the keys", async () => {
+    srv.resume = [point("2026-10-13T12:00:00.0000000Z")];
+    await syncJf();
+    net.call.mockImplementation((method: string, path: string, opts?: { query?: Record<string, string> }) =>
+      method === "POST" ? Promise.resolve(notOk(503)) : serve(method, path, opts),
+    );
+    await forgetResume([card()]);
+    expect(loadUncleared()).toEqual([KEY]);
+    forgetJf();
+    expect(loadUncleared()).toEqual([]);
+  });
+});

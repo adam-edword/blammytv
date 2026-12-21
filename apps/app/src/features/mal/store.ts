@@ -30,8 +30,14 @@ export function saveMal(patch: Partial<MalState>): void {
   save(KEY, VERSION, { ...loadMal(), ...patch });
 }
 
+/** Bumped by every sign-out, so a sync already under way can tell it has
+ * been overtaken and write nothing back into the store it just cleared. */
+let forgets = 0;
+export const forgetCount = (): number => forgets;
+
 /** Signed out: the counts and their ticks go. */
 export function forgetMal(): void {
+  forgets++;
   remove(KEY);
   forgetMalWatched();
 }

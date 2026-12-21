@@ -24,7 +24,7 @@ import { useEffect } from "react";
 import { isFinished, loadWatching, onWatchingCleared, replaceWatching, type WatchEntry } from "../stream/watching";
 import { loadAioWatched, replaceAioWatched } from "../stream/watched";
 import { forgetPaused } from "../trakt/sync";
-import { loadUncleared, noteUncleared, retryUncleared, unclearedKey } from "../stream/uncleared";
+import { clearLanded, isHeld, noteUncleared, retryUncleared, unclearedHeld, unclearedKey } from "../stream/uncleared";
 import { TRAKT_SYNCED } from "../trakt/store";
 import { scrubbedMessage } from "../../lib/errors";
 import { aioCall, readSignIn } from "./account";
@@ -169,6 +169,7 @@ async function pass(): Promise<SyncResult> {
     }
 
     // 2. Where you left off.
+    const started = Date.now();
     const resume = await list("/UserItems/Resume", { ...user, ...fields, Limit: RESUME_LIMIT });
     if (gone()) return overtaken;
     if (resume.status === 401) return fail("Signed out of AIOStreams");
@@ -179,19 +180,20 @@ async function pass(): Promise<SyncResult> {
       points = resumeFrom(resume.items, Date.now());
       resumed = points.length;
       skipped += undecoded(resume.items);
-      // Cleared here, and the clear did not land yet: retried, and kept off
-      // the list, even when the retry lands, since this list was read before
-      // it (stream/uncleared.ts).
-      const held = new Set(loadUncleared());
-      await retryUncleared("aio", new Set(points.map((p) => `${p.id}|${p.episodeId ?? ""}`)), async (id, ep) => {
+      // Cleared here and not taken yet, or taken since this list was read:
+      // retried, and its points from before the clear kept off the list
+      // (stream/uncleared.ts).
+      const at = new Map(points.map((p) => [`${p.id}|${p.episodeId ?? ""}`, p.at] as const));
+      await retryUncleared("aio", at, started, async (id, ep) => {
         const p = points?.find((x) => x.id === id && (x.episodeId ?? "") === ep);
         return !!p && (await clearOne(p, status.base)) !== false;
       });
       if (gone()) return overtaken;
+      const held = unclearedHeld("aio", started);
       const now = loadWatching();
       const next = mergeAioProgress(
         now,
-        points.filter((p) => !held.has(unclearedKey("aio", p.id, p.episodeId))),
+        points.filter((p) => !isHeld(held, unclearedKey("aio", p.id, p.episodeId), p.at)),
       );
       if (JSON.stringify(next) !== JSON.stringify(now)) {
         replaceWatching(next);
@@ -325,10 +327,12 @@ export async function forgetResume(gone: readonly WatchEntry[]): Promise<void> {
   if (!open.length) return;
   const status = await aiojfStatus();
   if (!status.connected) return;
-  const failed: string[] = [];
-  for (const e of open) if ((await clearOne(e, status.base)) === false) failed.push(unclearedKey("aio", e.id, e.episodeId));
-  // One AIOStreams did not take stays off Continue Watching until a sync clears it.
-  noteUncleared(failed);
+  // Written before the clears go out, and kept for a sync that read its list
+  // before them (stream/uncleared.ts). One AIOStreams did not take stays off
+  // Continue Watching until a sync clears it.
+  const keyOf = (e: WatchEntry) => unclearedKey("aio", e.id, e.episodeId);
+  noteUncleared(open.map(keyOf));
+  for (const e of open) if ((await clearOne(e, status.base)) !== false) clearLanded([keyOf(e)]);
 }
 
 /** Post position 0 for one card. False when AIOStreams did not take it (no

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mergeAioProgress } from "../aiojf/rules";
 import type { Season } from "./model";
 import {
   isFinished,
@@ -83,6 +84,16 @@ describe("updateWatchingProgress", () => {
     expect(list.map((e) => e.id)).toEqual(["b", "a"]);
     expect(list[1]).toMatchObject({ posSec: 120, durSec: 6000 });
     expect(loadWatching()[1].posSec).toBe(120);
+  });
+
+  it("stamps when the position was written, so an older server point does not win it back", () => {
+    // The play started an hour ago; AIOStreams last took a report ten minutes in.
+    const start = Date.now() - 3_600_000;
+    recordWatching(entry({ id: "a", at: start }));
+    const list = updateWatchingProgress("a", 5000, 6000);
+    expect(list[0].at).toBeGreaterThan(start + 3_000_000);
+    const point = { id: "a", posSec: 600, durSec: 6000, at: start + 600_000, title: "Movie", kind: "movie" as const };
+    expect(mergeAioProgress(list, [point])[0].posSec).toBe(5000);
   });
 });
 

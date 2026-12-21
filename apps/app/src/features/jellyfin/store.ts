@@ -7,6 +7,7 @@
 
 import { load, remove, save } from "../../lib/storage";
 import type { UpNextCard } from "../aiojf/rules";
+import { forgetUncleared } from "../stream/uncleared";
 import { forgetJfWatched } from "../stream/watched";
 import type { JfStatus } from "./client";
 
@@ -86,6 +87,7 @@ export function forgetJf(): void {
   remove("jfIds");
   // The ticks it counted go with it, as AIOStreams' do.
   forgetJfWatched();
+  forgetUncleared("jf");
 }
 
 /**

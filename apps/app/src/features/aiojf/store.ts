@@ -9,6 +9,7 @@
 
 import { load, remove, save } from "../../lib/storage";
 import { loadAioUrl, saveAioUrl } from "../settings/aiostreams";
+import { forgetUncleared } from "../stream/uncleared";
 import { forgetAioWatched } from "../stream/watched";
 import type { AiojfStatus } from "./client";
 import type { UpNextCard } from "./rules";
@@ -61,6 +62,7 @@ export function forgetAiojf(): void {
   save(KEY, VERSION, {});
   save(QUEUE, VERSION, []);
   forgetAioWatched();
+  forgetUncleared("aio");
 }
 
 /**

@@ -398,4 +398,28 @@ describe("a clear AIOStreams did not take (stream/uncleared.ts)", () => {
     await forgetResume([card()]);
     expect(loadUncleared()).toEqual([]);
   });
+
+  it("a point made elsewhere after the clear comes in, and the retry does not delete it", async () => {
+    clearStatus = 503;
+    await forgetResume([card()]);
+    replaceWatching([]);
+    expect(loadUncleared()).toEqual([KEY]);
+    clearStatus = 200;
+    listed = [{ ...point, UserData: { ...point.UserData, LastPlayedDate: new Date(Date.now() + 3_600_000).toISOString() } }];
+    await syncAiojf();
+    expect(loadWatching().map((e) => e.id)).toEqual([BB]);
+    expect(loadUncleared()).toEqual([]);
+    expect(call.mock.calls.filter((c) => c[0] === "POST")).toHaveLength(1);
+  });
+
+  it("writes the key before the clear goes out", async () => {
+    let during: string[] = [];
+    call.mockImplementation(async (m: string) => {
+      if (m === "POST") during = loadUncleared();
+      return { status: 200, data: {}, reply: { status: 200, body: "" } };
+    });
+    await forgetResume([card()]);
+    expect(during).toEqual([KEY]);
+    expect(loadUncleared()).toEqual([]);
+  });
 });

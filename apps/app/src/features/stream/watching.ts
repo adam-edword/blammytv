@@ -106,7 +106,11 @@ export function clearWatching(id: string): WatchEntry[] {
 }
 
 /** Periodic position tick for whatever's playing — updates in place,
- * no reorder (the entry is already front from recordWatching). */
+ * no reorder (the entry is already front from recordWatching). `at` moves to
+ * now: it is when the position was written, which the newest-wins merges
+ * (aiojf/rules.ts, trakt/progress.ts) compare against a server's point. Left at
+ * when the play started, a service that took reports for the first ten minutes
+ * and then went down would win back an hour of progress. */
 export function updateWatchingProgress(
   id: string,
   posSec: number,
@@ -114,7 +118,7 @@ export function updateWatchingProgress(
 ): WatchEntry[] {
   const list = loadWatching().map((e) =>
     e.id === id
-      ? { ...e, posSec, ...(durSec ? { durSec } : {}) }
+      ? { ...e, posSec, ...(durSec ? { durSec } : {}), at: Date.now() }
       : e,
   );
   save(KEY, VERSION, list);

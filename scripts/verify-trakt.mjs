@@ -55,6 +55,16 @@ const state = {
   ],
 };
 const calls = [];
+// Trakt as it answers since July 2026: a list is paged (page 1 of 100 unasked,
+// 100 a page at most with progress, [] past the end) and a show carries its
+// seasons only with extended=progress. A hundred and thirty shows come before the one with
+// ticks, so it is on the second page.
+const FILLER = Array.from({ length: 130 }, (_, i) => ({ imdb: `tt3${String(i).padStart(5, "0")}`, title: `Filler ${i}` }));
+const paged = (url, all) => {
+  const page = Math.max(1, Number(url.searchParams.get("page") ?? 1));
+  const limit = Math.min(100, Number(url.searchParams.get("limit") ?? 100));
+  return all.slice((page - 1) * limit, page * limit);
+};
 const json = (res, status, body) => {
   res.writeHead(status, { "content-type": "application/json", "access-control-allow-origin": "*" });
   res.end(body === undefined ? "" : JSON.stringify(body));
@@ -74,7 +84,7 @@ const trakt = http.createServer((rq, rs) => {
     const url = new URL(rq.url, "http://x");
     const path = url.pathname;
     const body = raw ? JSON.parse(raw) : null;
-    calls.push({ method: rq.method, path, body });
+    calls.push({ method: rq.method, path, body, query: url.search.slice(1) });
     if (path === "/sync/last_activities")
       return json(rs, 200, {
         all: recent,
@@ -83,17 +93,17 @@ const trakt = http.createServer((rq, rs) => {
         shows: { watchlisted_at: recent },
       });
     if (path === "/sync/watched/shows") {
+      const progress = url.searchParams.get("extended") === "progress";
       const seasons = new Map();
       for (const k of state.watched) {
         const [, s, e] = k.split(":").map(Number);
         seasons.set(s, [...(seasons.get(s) ?? []), { number: e }]);
       }
-      return json(rs, 200, [
-        {
-          show: { title: "Fake Series One", ids: { imdb: "tt200001" } },
-          seasons: [...seasons].map(([number, episodes]) => ({ number, episodes })),
-        },
-      ]);
+      const all = [
+        ...FILLER.map((f) => ({ show: { title: f.title, ids: { imdb: f.imdb } }, seasons: [{ number: 1, episodes: [{ number: 1 }] }] })),
+        { show: { title: "Fake Series One", ids: { imdb: "tt200001" } }, seasons: [...seasons].map(([number, episodes]) => ({ number, episodes })) },
+      ].map((x) => (progress ? x : { show: x.show }));
+      return json(rs, 200, paged(url, all));
     }
     if (path === "/sync/watched/movies") return json(rs, 200, []);
     if (path === "/users/settings") return json(rs, 200, { user: { username: "adam", name: "Adam" } });
@@ -108,7 +118,7 @@ const trakt = http.createServer((rq, rs) => {
       return json(rs, 204);
     }
     if (path === "/sync/watchlist/movies")
-      return json(rs, 200, [...state.watchlist].map(([imdb, m]) => ({ listed_at: m.listed_at, type: "movie", movie: { title: m.title, year: m.year, ids: { imdb } } })));
+      return json(rs, 200, paged(url, [...state.watchlist].map(([imdb, m]) => ({ listed_at: m.listed_at, type: "movie", movie: { title: m.title, year: m.year, ids: { imdb } } }))));
     if (path === "/sync/watchlist/shows") return json(rs, 200, []);
     if (path === "/sync/watchlist" && rq.method === "POST") {
       for (const m of body.movies ?? []) state.watchlist.set(m.ids.imdb, { title: m.ids.imdb, year: 2024, listed_at: new Date().toISOString() });
@@ -205,6 +215,12 @@ check(
   "  and Trakt's ticks, with it, are the ledger after",
   JSON.stringify([...(ledger?.tt200001 ?? [])].sort()) === JSON.stringify(["tt200001:1:1", "tt200001:1:2", "tt200001:1:3"]),
   JSON.stringify(ledger),
+);
+check(
+  "  read in full: with progress, a page at a time, and the ticks past the first page survive",
+  seen("GET", "/sync/watched/shows").some((c) => c.query === "extended=progress&page=2&limit=100") &&
+    Object.keys(ledger ?? {}).length === FILLER.length + 1,
+  `${seen("GET", "/sync/watched/shows").map((c) => c.query).join(" ")} ${Object.keys(ledger ?? {}).length} series`,
 );
 const cw = await store("watching");
 const two = cw?.find((e) => e.id === "tt100002");

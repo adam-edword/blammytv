@@ -987,3 +987,32 @@ describe("building the settings file without logins: artwork that carries a key"
     expect(f.keys.lists).toEqual({ v: 1, data: [{ id: "l1", name: "x", at: 1, entries: "nope" }, { entries: [null, 3, "x", []] }] });
   });
 });
+
+// ============================================================================
+// The Trakt Watchlist stays on its PC.
+// ============================================================================
+
+describe("the Trakt Watchlist (__trakt)", () => {
+  const mine = { id: "l1", name: "Mine", at: 1, entries: [] };
+  const trakt = (n: number) => ({ id: "__trakt", name: "Trakt Watchlist", at: 2, entries: Array.from({ length: n }, (_, i) => ({ id: `tt${i}`, title: "x", kind: "movie", at: 3 })) });
+  const lists = () => (JSON.parse(stored("lists")!).data as Array<{ id: string; entries: unknown[] }>);
+
+  it("is left out of what is exported, with or without the box", () => {
+    put("lists", [mine, trakt(3)]);
+    for (const logins of [false, true]) expect(buildSettingsFile({ logins }).keys.lists).toEqual({ v: 1, data: [mine] });
+    // The store itself is not touched.
+    expect(lists().map((l) => l.id)).toEqual(["l1", "__trakt"]);
+  });
+
+  it("is dropped from a file on import, and this PC's own is kept", () => {
+    put("lists", [trakt(5)]);
+    const file = fileText({}, { lists: env([mine, trakt(0)]) });
+    expect(applySettingsFile(file)).toMatchObject({ ok: true });
+    expect(lists().map((l) => [l.id, l.entries.length])).toEqual([["l1", 0], ["__trakt", 5]]);
+  });
+
+  it("leaves none on a PC that has none", () => {
+    expect(applySettingsFile(fileText({}, { lists: env([mine, trakt(4)]) }))).toMatchObject({ ok: true });
+    expect(lists().map((l) => l.id)).toEqual(["l1"]);
+  });
+});

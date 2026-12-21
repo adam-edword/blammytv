@@ -16,11 +16,22 @@ import { loadLists, removeFromList, addEntries, ensureTraktList, TRAKT_LIST, TRA
 import type { ListEntry } from "../stream/myList";
 import { loadLedger, replaceLedger } from "../stream/watched";
 import { loadWatching, onWatchingCleared, replaceWatching, retiredFromContinue } from "../stream/watching";
-import { loadUncleared, noteUncleared, retryUncleared, unclearedKey } from "../stream/uncleared";
+import { clearLanded, isHeld, loadUncleared, noteUncleared, retryUncleared, unclearedHeld, unclearedKey } from "../stream/uncleared";
 import { traktJson, traktStatus } from "./client";
-import { historyToPush, ledgerFromTrakt, moviesFromTrakt, withQueued, type HistoryBody, type WatchedMovie, type WatchedShow } from "./history";
+import {
+  historyToPush,
+  ledgerFromTrakt,
+  moviesFromTrakt,
+  withoutTicks,
+  withQueued,
+  withSpecials,
+  type HistoryBody,
+  type WatchedMovie,
+  type WatchedShow,
+} from "./history";
 import { imdbOf, type TraktIds } from "./ids";
 import { mergeWatchlist } from "./merge";
+import { readPages, titleKey } from "./pages";
 import { mergeProgress, type Playback } from "./progress";
 import { dropFromQueue, forgetCount, loadQueue, loadTrakt, saveTrakt, settled, TRAKT_SYNCED } from "./store";
 
@@ -84,6 +95,7 @@ async function pass(): Promise<SyncResult> {
   const gen = forgetCount();
   const gone = () => forgetCount() !== gen;
   const overtaken: SyncResult = { ok: false, changed: false, problem: "signed out" };
+  const started = Date.now();
   let changed = false;
   try {
     // Watches that finished while Trakt could not be reached go first, so
@@ -97,7 +109,7 @@ async function pass(): Promise<SyncResult> {
 
     // Clears that did not reach Trakt go next, so the paused list read below
     // no longer has them (stream/uncleared.ts).
-    await retryPausedClears();
+    await retryPausedClears(started);
     if (gone()) return overtaken;
 
     const acts = await traktJson<Record<string, unknown>>("GET", "/sync/last_activities");
@@ -109,30 +121,32 @@ async function pass(): Promise<SyncResult> {
 
     // What was watched (T3). The first pass sends what was ticked here
     // first, once; after that, Trakt is the ledger.
-    if (!local.pushedHistory || moved(before, now, ["episodes.watched_at", "movies.watched_at"])) {
-      let shows = await traktJson<WatchedShow[]>("GET", "/sync/watched/shows");
-      let films = await traktJson<WatchedMovie[]>("GET", "/sync/watched/movies");
-      if (!shows.data || !films.data) return fail(`Trakt answered ${shows.status}`);
+    if (!local.pushedHistory || !local.watchedRead || moved(before, now, ["episodes.watched_at", "movies.watched_at"])) {
+      let w = await readWatched();
+      if (gone()) return overtaken;
+      if (!w.shows || !w.films) return fail(w.problem);
       if (!local.pushedHistory) {
+        // What the account signed out of had is not this one's.
+        const out = local.signedOut;
         const finished = new Map(
           loadWatching()
-            .filter((e) => e.kind === "movie" && retiredFromContinue(e))
+            .filter((e) => e.kind === "movie" && retiredFromContinue(e) && out?.films[e.id] !== e.at)
             .map((e) => [e.id, e.at] as const),
         );
-        const body = historyToPush(loadLedger(), ledgerFromTrakt(shows.data), finished, moviesFromTrakt(films.data));
+        const mine = out ? withoutTicks(loadLedger(), out.ticks) : loadLedger();
+        const body = historyToPush(mine, ledgerFromTrakt(w.shows), finished, moviesFromTrakt(w.films));
         if (body) {
           const r = await traktJson("POST", "/sync/history", body);
           if (r.status >= 300) return fail(`Trakt refused the watched history (${r.status})`);
-          shows = await traktJson<WatchedShow[]>("GET", "/sync/watched/shows");
-          films = await traktJson<WatchedMovie[]>("GET", "/sync/watched/movies");
-          if (!shows.data || !films.data) return fail(`Trakt answered ${shows.status}`);
+          w = await readWatched();
+          if (!w.shows || !w.films) return fail(w.problem);
         }
         if (gone()) return overtaken;
-        saveTrakt({ pushedHistory: true });
+        saveTrakt({ pushedHistory: true, signedOut: undefined });
       }
       if (gone()) return overtaken;
-      replaceLedger(withQueued(ledgerFromTrakt(shows.data), loadQueue()));
-      saveTrakt({ movies: moviesFromTrakt(films.data) });
+      replaceLedger(withQueued(withSpecials(ledgerFromTrakt(w.shows), w.shows, loadLedger()), loadQueue()));
+      saveTrakt({ movies: moviesFromTrakt(w.films), watchedRead: true });
       changed = true;
     }
 
@@ -140,16 +154,17 @@ async function pass(): Promise<SyncResult> {
     if (moved(before, now, ["movies.paused_at", "episodes.paused_at"])) {
       const pb = await traktJson<Playback[]>("GET", "/sync/playback?extended=full");
       if (gone()) return overtaken;
-      if (pb.data) {
-        // A title whose clear is still waiting on Trakt stays off the list.
-        const held = new Set(loadUncleared());
-        const open = pb.data.filter((p) => {
-          const id = pausedTitle(p);
-          return !id || !held.has(unclearedKey("trakt", id));
-        });
-        replaceWatching(mergeProgress(loadWatching(), open));
-        changed = true;
-      }
+      // Not read: the stamp stays unsaved, so the next pass reads it again.
+      if (!pb.data) return fail(`Trakt answered ${pb.status}`);
+      // A title whose clear is still waiting on Trakt stays off the list,
+      // but only its points from before the clear.
+      const held = unclearedHeld("trakt", started);
+      const open = pb.data.filter((p) => {
+        const id = pausedTitle(p);
+        return !id || !isHeld(held, unclearedKey("trakt", id), Date.parse(p.paused_at));
+      });
+      replaceWatching(mergeProgress(loadWatching(), open));
+      changed = true;
     }
 
     // The watchlist (T5, D2, D3). Run every pass: a change made here has no
@@ -172,16 +187,32 @@ async function pass(): Promise<SyncResult> {
   }
 }
 
+/** Trakt's watched shows (with seasons, which only `extended=progress` sends)
+ * and films, every page. `problem` says why not, and it is also not when shows
+ * came back and none has a season: that is the answer without progress, and a
+ * ledger replaced from it would be empty. */
+async function readWatched(): Promise<{ shows?: WatchedShow[]; films?: WatchedMovie[]; problem: string }> {
+  const shows = await readPages<WatchedShow>("/sync/watched/shows", "extended=progress", (s) => titleKey(s.show?.ids));
+  if (!shows.items) return { problem: pagesProblem(shows.status) };
+  if (shows.items.length && !shows.items.some((s) => s.seasons)) return { problem: "Trakt sent no seasons with the watched shows" };
+  const films = await readPages<WatchedMovie>("/sync/watched/movies", "", (m) => titleKey(m.movie?.ids));
+  if (!films.items) return { problem: pagesProblem(films.status) };
+  return { shows: shows.items, films: films.items, problem: "" };
+}
+
+const pagesProblem = (status: number) => (status ? `Trakt answered ${status}` : "Trakt's list ran past its last page");
+
 async function syncWatchlist(gone: () => boolean): Promise<boolean> {
   if (gone()) return false;
   ensureTraktList();
-  const movies = await traktJson<WatchlistItem[]>("GET", "/sync/watchlist/movies");
-  const shows = await traktJson<WatchlistItem[]>("GET", "/sync/watchlist/shows");
-  if (gone() || !movies.data || !shows.data) return false;
+  const key = (it: WatchlistItem) => titleKey((it.type === "movie" ? it.movie : it.show)?.ids);
+  const movies = await readPages<WatchlistItem>("/sync/watchlist/movies", "", key);
+  const shows = await readPages<WatchlistItem>("/sync/watchlist/shows", "", key);
+  if (gone() || !movies.items || !shows.items) return false;
 
   const remote = new Map<string, number>();
   const remoteInfo = new Map<string, ListEntry>();
-  for (const it of [...movies.data, ...shows.data]) {
+  for (const it of [...movies.items, ...shows.items]) {
     const m = it.type === "movie" ? it.movie : it.show;
     const id = m?.ids.imdb ? imdbOf(m.ids.imdb) : null;
     if (!m || !id) continue;
@@ -256,7 +287,13 @@ async function syncWatchlist(gone: () => boolean): Promise<boolean> {
 export async function forgetPaused(gone: readonly { id: string }[]): Promise<string[]> {
   const ids = new Set(gone.map((e) => e.id).filter((id) => imdbOf(id)));
   if (!ids.size || !(await traktStatus()).connected) return [];
-  return clearPaused(ids);
+  // Written before the clear goes out (stream/uncleared.ts): a sync already
+  // under way read the paused list before it, and finds the key at its merge.
+  const keys = new Map([...ids].map((id) => [id, unclearedKey("trakt", id)] as const));
+  noteUncleared([...keys.values()]);
+  const failed = await clearPaused(ids);
+  clearLanded([...keys].filter(([id]) => !failed.includes(id)).map(([, k]) => k));
+  return failed;
 }
 
 /** The title a paused position is on, as this app's id. */
@@ -287,12 +324,18 @@ async function clearPaused(ids: ReadonlySet<string>): Promise<string[]> {
 
 /** A clear that did not reach Trakt is retried here, before the merge reads
  * its paused list (stream/uncleared.ts). */
-async function retryPausedClears(): Promise<void> {
+async function retryPausedClears(since: number): Promise<void> {
   if (!loadUncleared().some((k) => k.startsWith("trakt|"))) return;
   const pb = await traktJson<Playback[]>("GET", "/sync/playback");
   if (!pb.data) return;
-  const listed = new Set(pb.data.map(pausedTitle).filter((id): id is string => !!id));
-  await retryUncleared("trakt", listed, async (id) => (await clearPaused(new Set([id]))).length === 0);
+  // A title's newest paused point: a newer one than the clear is a watch elsewhere.
+  const listed = new Map<string, number>();
+  for (const p of pb.data) {
+    const id = pausedTitle(p);
+    const at = Date.parse(p.paused_at);
+    if (id && Number.isFinite(at)) listed.set(id, Math.max(listed.get(id) ?? 0, at));
+  }
+  await retryUncleared("trakt", listed, since, async (id) => (await clearPaused(new Set([id]))).length === 0);
 }
 
 /** How long away before coming back syncs again. */
@@ -317,11 +360,9 @@ export function useTraktSync(): void {
       window.clearTimeout(soon);
       soon = window.setTimeout(() => void syncTrakt(), SOON_MS);
     };
-    // A card cleared here: its paused position goes on Trakt too.
-    // One that fails is kept, so the merge does not bring the card back.
-    const offCleared = onWatchingCleared(
-      (gone) => void forgetPaused(gone).then((f) => noteUncleared(f.map((id) => unclearedKey("trakt", id)))).catch(() => {}),
-    );
+    // A card cleared here: its paused position goes on Trakt too. The key
+    // forgetPaused writes keeps the merge from bringing the card back until it has.
+    const offCleared = onWatchingCleared((gone) => void forgetPaused(gone).catch(() => {}));
     window.addEventListener("focus", onFocus);
     window.addEventListener(TRAKT_LIST_CHANGED, onList);
     return () => {
