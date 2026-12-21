@@ -92,7 +92,9 @@ export function MiniGuideView({
       sel: i === sel,
       onClick: () => onPick(i),
     };
-    return strip ? <Card key={c.channel.id} {...props} /> : <Row key={c.channel.id} {...props} />;
+    // A panel can list one channel twice (the Guide's rowKeys), so the place is in the key too.
+    const key = `${i}:${c.channel.id}`;
+    return strip ? <Card key={key} {...props} /> : <Row key={key} {...props} />;
   });
   const before = from * step;
   const after = (n - to) * step;

@@ -158,6 +158,21 @@ describe("the movie and show calls", () => {
     await expect(x.fetchVodCategories(X)).rejects.toThrow("HTTP 500");
   });
 
+  it("Live's channel list gets the long timeout", async () => {
+    const x = await import("./xtream");
+    httpGetJson.mockResolvedValue([]);
+    await x.fetchLiveStreams(X);
+    expect(httpGetJson.mock.calls[0][2]).toEqual({ timeoutSecs: 120 });
+  });
+
+  it("Live's folders fail on a non-list when the adult filter is on, and an empty list is an answer", async () => {
+    const x = await import("./xtream");
+    httpGetJson.mockResolvedValue({ error: "x" });
+    await expect(x.fetchLiveCategories(X, true)).rejects.toThrow("adult channels can’t be hidden");
+    httpGetJson.mockResolvedValue([]);
+    expect(await x.fetchLiveCategories(X, true)).toEqual([]);
+  });
+
   it("leave Live's calls as they were", async () => {
     const x = await import("./xtream");
     httpGetJson.mockResolvedValue([{ category_id: "1", category_name: "News" }]);

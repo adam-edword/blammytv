@@ -387,7 +387,7 @@ describe("an M3U playlist's extra guide, and its User-Agent", () => {
 
   it("sends the agent with the playlist, the declared guide and the extra one", async () => {
     await load();
-    expect(httpGetText).toHaveBeenCalledWith("http://host/playlist.m3u", { "User-Agent": AGENT });
+    expect(httpGetText).toHaveBeenCalledWith("http://host/playlist.m3u", { "User-Agent": AGENT }, 120);
     expect(httpGetBytes).toHaveBeenCalledWith("http://epg.example/guide.xml", { "User-Agent": AGENT }, 180);
     expect(httpGetBytes).toHaveBeenCalledWith(EXTRA, { "User-Agent": AGENT }, 180);
   });
@@ -395,7 +395,7 @@ describe("an M3U playlist's extra guide, and its User-Agent", () => {
   it("asks without headers when there is no agent", async () => {
     playlists = [m3u("M", { extraGuide: EXTRA })];
     await load();
-    expect(httpGetText).toHaveBeenCalledWith("http://host/playlist.m3u", undefined);
+    expect(httpGetText).toHaveBeenCalledWith("http://host/playlist.m3u", undefined, 120);
     expect(httpGetBytes).toHaveBeenCalledWith("http://epg.example/guide.xml", undefined, 180);
     expect(httpGetBytes).toHaveBeenCalledWith(EXTRA, undefined, 180);
   });

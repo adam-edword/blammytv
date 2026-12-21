@@ -857,12 +857,17 @@ export function LiveScreen({ modalOpen = false }: { modalOpen?: boolean }) {
         if (stale) return;
         setPlayUrl(null);
         setPlayAgent(undefined);
+        // Stopped, so the next click on this channel starts the effect again.
+        // `playing` stuck on with the id unchanged left it dead until another
+        // channel was tuned.
+        setPlaying(false);
+        notice("Couldn’t open this channel. Try again.");
       },
     );
     return () => {
       stale = true;
     };
-  }, [playing, heroId]);
+  }, [playing, heroId, notice]);
   playUrlRef.current = playUrl;
   heroIdRef.current = heroChannel?.id;
   // The overlay meta's clock: a 30s pulse (plus a fresh beat on tune-in) so

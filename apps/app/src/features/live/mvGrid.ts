@@ -300,12 +300,20 @@ export function searchChannels(live: LiveData, query: string, limit = 40): Chann
   const out: Channel[] = [];
   const num = /^\d+$/.test(q) ? Number(q) : null;
   const index = indexOf(live);
+  // A panel can file one channel under two folders: it is one result, since
+  // the picker keys its rows by id.
+  const seen = new Set<string>();
+  const add = (c: Channel) => {
+    if (seen.has(c.id)) return;
+    seen.add(c.id);
+    out.push(c);
+  };
   if (num !== null) {
-    for (const [c] of index) if (c.number === num) out.push(c);
+    for (const [c] of index) if (c.number === num) add(c);
   }
   for (const [c, lower] of index) {
     if (out.length >= limit) break;
-    if (lower.includes(q) && !(num !== null && c.number === num)) out.push(c);
+    if (lower.includes(q) && !(num !== null && c.number === num)) add(c);
   }
   return out.slice(0, limit);
 }

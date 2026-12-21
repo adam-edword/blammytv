@@ -294,6 +294,12 @@ describe("searchChannels", () => {
     expect(searchChannels(live, "209").map((c) => c.id)).toEqual(["1", "4"]);
   });
 
+  it("returns a channel listed twice once", () => {
+    const twice: LiveData = { ...live, channels: [...live.channels, ch("1", "US: Cartoon Network", 209)] };
+    expect(searchChannels(twice, "cartoon").map((c) => c.id)).toEqual(["1", "2"]);
+    expect(searchChannels(twice, "209").map((c) => c.id)).toEqual(["1", "4"]);
+  });
+
   it("returns nothing for nothing, and stops at the limit", () => {
     expect(searchChannels(live, "  ")).toEqual([]);
     expect(searchChannels(live, "n", 2)).toHaveLength(2);

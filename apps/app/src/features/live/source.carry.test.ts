@@ -198,6 +198,46 @@ describe("a source that fails keeps its last good channels (LV1)", () => {
     expect(diskPut).not.toHaveBeenCalled();
   });
 
+  it("a launch from disk where every panel is down shows the errors, once, with no guide pending", async () => {
+    const rec = await diskRecord();
+    vi.resetModules();
+    // The copy has no programme covering now, so hydrate sets guidePending.
+    disk = { ...rec, at: Date.now() };
+    authenticate.mockRejectedValue(new Error("HTTP 503"));
+    authenticate.mockClear();
+    fetchLiveStreams.mockClear();
+    vi.stubGlobal("window", new EventTarget());
+    const { loadLive, lookupLive, onLiveRefreshed } = await import("./source");
+    const announced = vi.fn();
+    onLiveRefreshed(announced);
+    await loadLive(new Date());
+    expect(lookupLive()?.guidePending).toBe(true);
+    await delay(null, 30);
+    const live = lookupLive()!;
+    expect(live.channels.map((c) => c.id).sort()).toEqual(["A:1", "B:2"]);
+    expect(live.groups.every((g) => /503/.test(g.error ?? ""))).toBe(true);
+    expect(live.guidePending).toBeFalsy();
+    expect(announced).toHaveBeenCalled();
+    // The announce re-reads the cache. It must not start a load of its own
+    // (`at` is kept), and nothing reaches the disk.
+    await delay(null, 1600);
+    expect(authenticate).toHaveBeenCalledTimes(2);
+    expect(fetchLiveStreams).not.toHaveBeenCalled();
+    expect(diskPut).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it("asks for the folder list to be a list only while the adult filter is on", async () => {
+    const { loadLive } = await import("./source");
+    await loadLive(new Date());
+    expect(fetchLiveCategories.mock.calls.every((c) => c[1] === true)).toBe(true);
+    fetchLiveCategories.mockClear();
+    showAdult = true;
+    await loadLive(new Date(), undefined, true);
+    expect(fetchLiveCategories.mock.calls.length).toBeGreaterThan(0);
+    expect(fetchLiveCategories.mock.calls.every((c) => c[1] === false)).toBe(true);
+  });
+
   it("only when its own config is unchanged: new credentials get no channels", async () => {
     const { loadLive, lookupLive } = await import("./source");
     await loadLive(new Date());

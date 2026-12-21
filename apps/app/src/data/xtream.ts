@@ -151,6 +151,7 @@ async function fetchCategories(
   p: XtreamPlaylist,
   url: string,
   strict = false,
+  mustBeList = false,
 ): Promise<XtreamCategory[]> {
   const raw = await httpGetJson<
     Array<{
@@ -160,7 +161,8 @@ async function fetchCategories(
     }>
   >(url, asked(p));
   if (!Array.isArray(raw)) {
-    if (strict) throwIfRefused(raw);
+    if (strict || mustBeList) throwIfRefused(raw);
+    if (mustBeList) throw new Error(CATEGORIES_UNREAD);
     return [];
   }
   return raw
@@ -172,16 +174,27 @@ async function fetchCategories(
     }));
 }
 
+/** Adult folders are found by the folder's flag or name, so no folder list
+ * means no way to hide them. */
+const CATEGORIES_UNREAD =
+  "the categories couldn’t be read, so adult channels can’t be hidden";
+
+/** `mustBeList`: the adult filter is on, so an answer that isn't a list fails
+ * the load (and the last good one is kept) instead of reading as no folders.
+ * Off, a panel that sends none still loads its channels without folders. */
 export async function fetchLiveCategories(
   p: XtreamPlaylist,
+  mustBeList = false,
 ): Promise<XtreamCategory[]> {
-  return fetchCategories(p, liveCategoriesUrl(p));
+  return fetchCategories(p, liveCategoriesUrl(p), false, mustBeList);
 }
 
 export async function fetchLiveStreams(
   p: XtreamPlaylist,
 ): Promise<XtreamStream[]> {
-  const raw = await httpGetJson<XtreamStream[]>(liveStreamsUrl(p), asked(p));
+  const raw = await httpGetJson<XtreamStream[]>(liveStreamsUrl(p), asked(p), {
+    timeoutSecs: LIST_TIMEOUT_SECS,
+  });
   if (!Array.isArray(raw)) throw notAList(raw);
   return raw.filter((s) => s.stream_id != null);
 }

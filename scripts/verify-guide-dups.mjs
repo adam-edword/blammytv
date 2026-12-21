@@ -103,5 +103,78 @@ check(
 );
 check("nor does the scroll position creep on its own", drift === 0, `${drift} steps moved`);
 
+// The Mini-Guide in theater lists the same channels, so a stream filed twice
+// is two cards with one id there as well. Keyed by id alone, the repeat left
+// orphan cards behind as the window moved: 120 key presses grew it from 12
+// cards to 786 and the selection slid off screen. The IPC boundary is
+// stubbed (verify-miniguide's) because the strip needs a playing channel.
+{
+  const mctx = await browser.newContext({ viewport: { width: 1600, height: 900 } });
+  await mctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1)/, (r) => r.abort());
+  const mp = await mctx.newPage();
+  const merrors = [];
+  mp.on("pageerror", (e) => merrors.push(String(e)));
+  mp.on("console", (m) => {
+    if (m.type() === "error" && /same key|Maximum update depth/.test(m.text())) merrors.push(m.text());
+  });
+  await mp.addInitScript(() => {
+    window.__presenting = false;
+    let cb = 0;
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: (f) => {
+        const id = ++cb;
+        window["_" + id] = f;
+        return id;
+      },
+      convertFileSrc: (p) => p,
+      metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
+      invoke: (cmd, args) => {
+        if (cmd === "http_get") return fetch(args.url).then((r) => r.arrayBuffer());
+        if (cmd === "plugin:event|listen") return Promise.resolve(++cb);
+        if (cmd === "mpv_status" && window.__presenting)
+          return Promise.resolve(
+            JSON.stringify({ pos: 10, dur: 0, presenting: true, ended: false, buffering: false, seekable: true, cacheDur: 0, dvrStart: 0, dvrEnd: 0, audio: [], subs: [], chapters: [] }),
+          );
+        return Promise.resolve(undefined);
+      },
+    };
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+    localStorage.setItem("btv:onboarded", "1"); localStorage.setItem("blammytv.whatsNewSeen", JSON.stringify({ v: 1, data: "999.0" }));
+    sessionStorage.setItem("btv:welcome-played", "1");
+    localStorage.setItem("blammytv.playlists", JSON.stringify({ v: 1, data: [{ kind: "xtream", id: "d", name: "Dups", enabled: true, server: "http://localhost:8081", username: "dups", password: "p" }] }));
+    localStorage.setItem("blammytv.startupTab", JSON.stringify({ v: 1, data: "live" }));
+  });
+  await mp.goto(URL, { waitUntil: "domcontentloaded" });
+  await mp.locator(".guide__channel").first().waitFor({ timeout: 30_000 });
+  await mp.locator('.guide__card[aria-label^="Dup Channel 2"]').first().click();
+  await mp.locator(".mini-overlay").waitFor({ timeout: 10_000 });
+  await mp.evaluate(() => (window.__presenting = true));
+  await mp.locator(".mini-overlay .tune").waitFor({ state: "detached", timeout: 10_000 });
+  await mp.locator(".mini-overlay").click({ position: { x: 200, y: 140 } });
+  await mp.locator(".theater-overlay").waitFor({ timeout: 5000 });
+  await mp.mouse.move(800, 300);
+  await mp.mouse.move(820, 330);
+  await mp.keyboard.press("g");
+  const strip = mp.locator(".mg-strip");
+  await strip.waitFor({ timeout: 3000 });
+  const cards = () => mp.locator(".mg-card").count();
+  const start = await cards();
+  let most = start;
+  for (let i = 0; i < 120; i++) {
+    await mp.keyboard.press("ArrowRight");
+    if (i % 10 === 9) {
+      await mp.waitForTimeout(60);
+      most = Math.max(most, await cards());
+    }
+  }
+  await mp.waitForTimeout(300);
+  const selected = await mp.locator(".mg-card[data-sel]").count();
+  check("the Mini-Guide strip draws the repeated streams", start > 0 && start < 40, String(start));
+  check("  and stays a window through 120 presses: no orphan cards pile up", most < 40 && (await cards()) < 40, `${start} -> ${most}`);
+  check("  with the selection still drawn", selected === 1, String(selected));
+  check("  and no duplicate key error", merrors.length === 0, (merrors[0] ?? "").slice(0, 160));
+  await mctx.close();
+}
+
 await browser.close();
 process.exit(fail ? 1 : 0);

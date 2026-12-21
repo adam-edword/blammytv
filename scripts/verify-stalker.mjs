@@ -14,6 +14,7 @@
 //   PW_FROM=<dir-with-node_modules>/x.js node scripts/verify-stalker.mjs
 
 import { createRequire } from "node:module";
+import http from "node:http";
 const req = createRequire(process.env.PW_FROM ?? import.meta.url);
 const { chromium } = req("playwright-core");
 
@@ -116,6 +117,105 @@ check("EPG listings from get_epg_info render", epg);
     JSON.stringify(rows),
   );
   await hiddenCtx.close();
+}
+
+// A link that fails: the channel says so and stops, and the next click on the
+// same channel asks again. `playing` used to stay on with nothing to show and
+// the same id, so the second click did nothing until another channel was
+// tuned. The IPC boundary is stubbed (verify-guide-extra's pattern) because
+// the link is only exchanged when isTauri() is true; http_get goes to Node.
+{
+  let creates = 0;
+  let failing = true;
+  const nativeGet = (url, headers) =>
+    new Promise((resolve, reject) => {
+      if (url.includes("action=create_link")) {
+        creates++;
+        // withSession tries a failed call once more on a fresh session, so a
+        // failing click is two requests.
+        if (failing) return reject(new Error("HTTP 500"));
+      }
+      const r = http.get(url, { headers: headers ?? {} }, (res) => {
+        if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) {
+          res.resume();
+          return reject(new Error(`HTTP ${res.statusCode}`));
+        }
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => resolve(Buffer.concat(chunks).toString("base64")));
+      });
+      r.on("error", reject);
+    });
+  const linkCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+  const lp = await linkCtx.newPage();
+  await lp.exposeFunction("__nativeGet", nativeGet);
+  await lp.addInitScript(
+    (pl) => {
+      window.__opens = [];
+      let cb = 0;
+      window.__TAURI_INTERNALS__ = {
+        transformCallback: (f) => {
+          const id = ++cb;
+          window["_" + id] = f;
+          return id;
+        },
+        convertFileSrc: (p) => p,
+        metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
+        invoke: (cmd, args) => {
+          if (cmd === "http_get") {
+            return window
+              .__nativeGet(args.url, args.headers ?? null)
+              .then((b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer)
+              .catch((e) => Promise.reject(String(e?.message ?? e).replace(/^Error: /, "")));
+          }
+          if (cmd === "inv_open") {
+            window.__opens.push(args);
+            window.__loadedAt = Date.now();
+            return Promise.resolve();
+          }
+          if (cmd === "inv_stop") window.__loadedAt = null;
+          if (cmd === "mpv_status") {
+            const since = window.__loadedAt == null ? null : Date.now() - window.__loadedAt;
+            const up = since !== null && since >= 100;
+            return Promise.resolve(
+              JSON.stringify({
+                pos: up ? 5 : null, dur: null, presenting: up, ended: false, buffering: false,
+                seekable: true, cacheDur: 0, dvrStart: null, dvrEnd: null, audio: [], subs: [],
+                chapters: [], sinceLoadMs: since,
+              }),
+            );
+          }
+          if (cmd === "frontend_status") return Promise.resolve({ serving: "", pending: "" });
+          if (cmd === "frontend_check") return Promise.resolve("");
+          return Promise.resolve(undefined);
+        },
+      };
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+      if (sessionStorage.getItem("seeded")) return;
+      sessionStorage.setItem("seeded", "1");
+      sessionStorage.setItem("btv:welcome-played", "1");
+      localStorage.setItem("btv:onboarded", "1"); localStorage.setItem("blammytv.whatsNewSeen", JSON.stringify({ v: 1, data: "999.0" }));
+      localStorage.setItem("blammytv.playlists", JSON.stringify(pl));
+      localStorage.setItem("blammytv.startupTab", JSON.stringify({ v: 1, data: "live" }));
+    },
+    PLAYLIST,
+  );
+  await lp.goto(URL);
+  const row = lp.locator(".guide__channel button", { hasText: "Fake News One" });
+  await row.first().waitFor({ timeout: 30_000 }).catch(() => {});
+  await row.first().click();
+  const toast = lp.locator(".live-toast__msg");
+  const said = await toast.waitFor({ timeout: 10_000 }).then(() => toast.textContent(), () => "");
+  check("a channel whose link fails says it couldn't open", /Couldn.t open this channel/.test(said ?? ""), JSON.stringify(said));
+  check("  and nothing was opened", (await lp.evaluate(() => window.__opens.length)) === 0);
+  const before = creates;
+  failing = false;
+  await row.first().click();
+  const reopened = await lp
+    .waitForFunction(() => window.__opens.length > 0, null, { timeout: 10_000 })
+    .then(() => true, () => false);
+  check("clicking the same channel again asks the portal again, and it opens", reopened && creates > before, `${before} -> ${creates}`);
+  await linkCtx.close();
 }
 
 await browser.close();

@@ -203,6 +203,10 @@ async function withSession<T>(
   return fn(fresh);
 }
 
+/** A whole channel list or guide is megabytes, and the client's 30 seconds
+ * default is for one small call (see xtream.ts LIST_TIMEOUT_SECS). */
+const LIST_TIMEOUT_SECS = 120;
+
 /** The portal's session endpoint, once discovered (for the add-form to
  * persist onto the playlist so later loads skip the probe). */
 export async function discoverEndpoint(p: StalkerPlaylist): Promise<string> {
@@ -210,8 +214,11 @@ export async function discoverEndpoint(p: StalkerPlaylist): Promise<string> {
   return s.base;
 }
 
+/** `mustBeList`: the adult filter is on, so no genre list fails the load
+ * rather than reading as no genres (adult ones are found by genre). */
 export async function fetchGenres(
   p: StalkerPlaylist,
+  mustBeList = false,
 ): Promise<StalkerGenre[]> {
   return withSession(p, async (s) => {
     const res = await httpGetJson<unknown>(
@@ -222,7 +229,10 @@ export async function fetchGenres(
       res,
       "the categories",
     );
-    if (!Array.isArray(js)) return [];
+    if (!Array.isArray(js)) {
+      if (mustBeList) throw new Error("the categories couldn’t be read, so adult channels can’t be hidden");
+      return [];
+    }
     return js
       .filter((g) => g.id != null)
       .map((g) => ({
@@ -280,6 +290,7 @@ export async function fetchChannels(
     const bulk = await httpGetJson<unknown>(
       actionUrl(s.base, { type: "itv", action: "get_all_channels" }),
       stalkerHeaders(p, s.base, s.token),
+      { timeoutSecs: LIST_TIMEOUT_SECS },
     );
     const bulkJs = unwrapJs<{ data?: RawChannel[] }>(bulk, "the channel list");
     const bulkRows = Array.isArray(bulkJs.data) ? bulkJs.data : [];
@@ -296,6 +307,10 @@ export async function fetchChannels(
     // page; the total_items the portal reports sets the real stop.
     const MAX_PAGES = 5000;
     const PAGE_TRIES = 3;
+    // Set by the first walk that gives up. Promise.all rejects at once but
+    // leaves the other workers running, and withSession then starts a second
+    // walk beside them: no worker starts another page or genre after this.
+    let failed = false;
     const getPage = async (genre: string, page: number) => {
       // A failed page is tried again here, not by withSession, which would
       // redo every genre walked so far.
@@ -320,7 +335,7 @@ export async function fetchChannels(
             data?: RawChannel[];
           }>(res, "the channel list");
         } catch (e) {
-          if (tries >= PAGE_TRIES) throw e;
+          if (tries >= PAGE_TRIES || failed) throw e;
         }
       }
     };
@@ -328,7 +343,7 @@ export async function fetchChannels(
       const rowsOut: RawChannel[] = [];
       let page = 1;
       let pages = 1;
-      while (page <= pages) {
+      while (!failed && page <= pages) {
         const js = await getPage(genre, page);
         const rows = Array.isArray(js.data) ? js.data : [];
         if (page === 1) {
@@ -348,9 +363,14 @@ export async function fetchChannels(
     let next = 0;
     await Promise.all(
       Array.from({ length: Math.min(4, genreIds.length) }, async () => {
-        while (next < genreIds.length) {
+        while (!failed && next < genreIds.length) {
           const i = next++;
-          perGenre[i] = await walkGenre(genreIds[i]);
+          try {
+            perGenre[i] = await walkGenre(genreIds[i]);
+          } catch (e) {
+            failed = true;
+            throw e;
+          }
         }
       }),
     );
@@ -410,6 +430,7 @@ export async function fetchEpg(
         period: String(period),
       }),
       stalkerHeaders(p, s.base, s.token),
+      { timeoutSecs: LIST_TIMEOUT_SECS },
     );
     const js = unwrapJs<Record<string, RawProgramme[]>>(res, "the guide");
     const out = new Map<string, StalkerProgramme[]>();

@@ -783,7 +783,29 @@ async function doLoad(
         hidden: data.hidden,
         programmes,
       };
-      if (full.channels.length === 0 || allFailed) return;
+      if (full.channels.length === 0) return;
+      if (allFailed) {
+        // Nothing is cached for a total failure, but a launch from disk put
+        // that disk copy in the cache as fresh, and the announce re-reads it:
+        // without the errors the screen reads healthy, and `guidePending`
+        // never clears. Put the errors on it and keep `at` (a newer one would
+        // make the announce start another load) and write nothing to disk.
+        if (cache?.key === key && isCurrent(key)) {
+          const { guidePending: _, ...held } = cache.data;
+          cache = {
+            ...cache,
+            data: {
+              ...held,
+              groups: held.groups.map((g) => {
+                const error = groups.find((x) => x.id === g.id)?.error;
+                return error ? { ...g, error } : g;
+              }),
+            },
+          };
+          announceRefresh();
+        }
+        return;
+      }
       // A guide for a config the user has since changed (hid a folder,
       // flipped the adult filter) lands late: it must not replace the
       // newer config's cache or overwrite the one disk record, and its
@@ -944,7 +966,7 @@ async function buildXtreamSource(
     await breathe();
     const t = performance.now();
     const [cats, streams] = await Promise.all([
-      fetchLiveCategories(p),
+      fetchLiveCategories(p, !loadShowAdult()),
       fetchLiveStreams(p),
     ]);
     console.info(
@@ -1110,7 +1132,8 @@ async function buildM3uSource(
     const agent = cleanUserAgent(p.userAgent);
     onStage?.(`Downloading ${p.name}…`);
     const t = performance.now();
-    const text = await httpGetText(p.url, agentHeaders(agent));
+    // A big M3U is tens of megabytes: the same 120 seconds as xtream's lists.
+    const text = await httpGetText(p.url, agentHeaders(agent), 120);
     await breathe();
     onStage?.(`Reading ${p.name}…`);
     const entries = parseM3U(text);
@@ -1301,7 +1324,7 @@ async function buildStalkerSource(
     const extra = extraGuideUrl(p.extraGuide);
     const agent = cleanUserAgent(p.userAgent);
     onStage?.(`Signing In to ${p.name}…`);
-    const genres = await fetchStalkerGenres(p);
+    const genres = await fetchStalkerGenres(p, !loadShowAdult());
 
     const showAdult = loadShowAdult();
     const userHidden = new Set(p.hiddenCategories ?? []);

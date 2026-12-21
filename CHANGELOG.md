@@ -2,6 +2,21 @@
 
 What's new in the BlammyTV desktop app, newest first.
 
+## 1.2.21: Live TV fixes
+
+- **A playlist that stops working says so.** After opening from saved
+  channels, an expired account or a provider that was down looked fine, and
+  "Guide Still Downloading" could stay up.
+- **Adult channels stay hidden** when a provider sends a broken category
+  list. The app keeps the last good channels and says why.
+- **A Stalker channel that won't open tells you**, and clicking it again
+  tries again.
+- **Big playlists get two minutes to download** instead of 30 seconds.
+- A Stalker portal that fails partway through loading is left alone instead
+  of being asked for everything else.
+- A channel that is in two folders no longer breaks the mini-guide or
+  Multi-View search.
+
 ## 1.2.20: Player fixes
 
 - **Retry works on a dead live channel.** When a stream had ended or never

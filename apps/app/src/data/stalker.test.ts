@@ -45,7 +45,7 @@ const CHANNELS = [
 ];
 
 /** A scriptable fake portal living inside the httpGetJson mock. */
-function installPortal(opts: { bulk?: boolean } = {}) {
+function installPortal(opts: { bulk?: boolean; genres?: unknown } = {}) {
   const bulk = opts.bulk ?? true;
   const calls: Array<{ action: string; headers: Record<string, string> }> = [];
   // Flip on to make the NEXT authed call fail once — a token expiring
@@ -79,12 +79,14 @@ function installPortal(opts: { bulk?: boolean } = {}) {
         return Promise.resolve({ js: { id: 1, blocked: "0" } });
       case "get_genres":
         return Promise.resolve({
-          js: [
+          js: opts.genres ?? [
             { id: "*", title: "All" },
             { id: "1", title: "News" },
             { id: "3", title: "Adults Only", censored: 1 },
           ],
         });
+      case "get_epg_info":
+        return Promise.resolve({ js: {} });
       case "get_all_channels":
         return Promise.resolve({ js: { data: bulk ? CHANNELS : [] } });
       case "get_ordered_list": {
@@ -130,6 +132,48 @@ describe("stalker adapter", () => {
     expect(genresCall?.headers.Authorization).toBe(`Bearer ${TOKEN}`);
     expect(genresCall?.headers.Cookie).toContain("mac=00%3A1A%3A79%3A");
     expect(genresCall?.headers["X-User-Agent"]).toContain("MAG254");
+  });
+
+  it("gives the bulk channel list and the guide the long timeout", async () => {
+    installPortal();
+    const { fetchChannels, fetchEpg } = await import("./stalker");
+    await fetchChannels(P, ["1"]);
+    await fetchEpg(P);
+    for (const action of ["get_all_channels", "get_epg_info"]) {
+      const call = httpGetJson.mock.calls.find((c) => String(c[0]).includes(action));
+      expect(call?.[2]).toEqual({ timeoutSecs: 120 });
+    }
+  });
+
+  it("stops walking the genres once one page has failed for good", async () => {
+    installPortal({ bulk: false });
+    const portal = httpGetJson.getMockImplementation()!;
+    let pages = 0;
+    httpGetJson.mockImplementation((rawUrl: unknown, rawHeaders?: unknown) => {
+      const url = new URL(String(rawUrl));
+      if (url.searchParams.get("action") !== "get_ordered_list") return portal(rawUrl, rawHeaders);
+      pages++;
+      if (url.searchParams.get("genre") === "g0") return Promise.reject(new Error("HTTP 500"));
+      return Promise.resolve({
+        js: { total_items: 50, max_page_items: 1, data: [{ id: 1, cmd: "x", tv_genre_id: "g" }] },
+      });
+    });
+    const { fetchChannels } = await import("./stalker");
+    const ids = Array.from({ length: 20 }, (_, i) => `g${i}`);
+    await expect(fetchChannels(P, ids)).rejects.toThrow("HTTP 500");
+    const atFailure = pages;
+    await new Promise((r) => setTimeout(r, 50));
+    // Nothing is still being asked after the call has said no (it was 1,906
+    // requests a moment later), and the whole thing stayed far from 20 x 50.
+    expect(pages).toBe(atFailure);
+    expect(pages).toBeLessThan(200);
+  });
+
+  it("fails on a genre answer that is not a list when the adult filter is on", async () => {
+    installPortal({ genres: {} });
+    const { fetchGenres } = await import("./stalker");
+    await expect(fetchGenres(P, true)).rejects.toThrow("adult channels can’t be hidden");
+    expect(await fetchGenres(P)).toEqual([]);
   });
 
   it("maps bulk channels: number coercion, relative logo resolution, cmd carried", async () => {
