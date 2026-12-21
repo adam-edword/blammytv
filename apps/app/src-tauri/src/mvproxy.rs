@@ -94,6 +94,10 @@ struct Route {
     /// The playlist's own User-Agent, sent over the client's on every request
     /// the route makes. None is the client's own.
     agent: Option<HeaderValue>,
+    /// An HLS route that refuses a finished playlist (`#EXT-X-ENDLIST`):
+    /// the recorder asks again after a reader ended, and a finished playlist
+    /// would be copied through from its first segment once more.
+    live_only: bool,
 }
 
 /// The URIs an HLS route's playlists named, by the number each has in its
@@ -278,13 +282,20 @@ const HEADER_TIMEOUT: Duration = if cfg!(test) {
 /// `user_agent`: the playlist's own, if it has one, for every request the route
 /// makes (mpvagent.rs decides what is one).
 pub fn open_as(url: &str, convert_hevc: bool, user_agent: Option<&str>) -> Result<String, String> {
-    register(url, convert_hevc, None, user_agent)
+    register(url, convert_hevc, None, user_agent, false)
 }
 
 /// Register an HLS playlist URL: the same loopback URL, and every playlist
 /// it serves has its URIs pointed back here.
 pub fn open_hls_as(url: &str, user_agent: Option<&str>) -> Result<String, String> {
-    register(url, false, Some(Children::default()), user_agent)
+    register(url, false, Some(Children::default()), user_agent, false)
+}
+
+/// `open_hls_as` for asking again after a reader ended: a playlist that says
+/// `#EXT-X-ENDLIST` is answered 410 and names nothing, so nothing is
+/// downloaded (rec.rs).
+pub fn open_hls_again(url: &str, user_agent: Option<&str>) -> Result<String, String> {
+    register(url, false, Some(Children::default()), user_agent, true)
 }
 
 /// `open_as` with no agent of its own, which is what the tests drive (and what
@@ -305,6 +316,7 @@ fn register(
     convert_hevc: bool,
     hls: Option<Children>,
     user_agent: Option<&str>,
+    live_only: bool,
 ) -> Result<String, String> {
     let parsed = reqwest::Url::parse(url).map_err(|_| "not a URL".to_string())?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -325,6 +337,7 @@ fn register(
                 live: Arc::new(tokio::sync::watch::channel(()).0),
                 hls,
                 agent: mpvagent::header_value(user_agent),
+                live_only,
             },
         );
     Ok(format!("http://127.0.0.1:{}/mv/{}", p.port, token))
@@ -789,7 +802,13 @@ async fn hls(
                 return reply(StatusCode::NOT_FOUND);
             };
             // Closed while the playlist was on its way.
-            let Some(children) = routes.get_mut(token).and_then(|r| r.hls.as_mut()) else {
+            let Some(route) = routes.get_mut(token) else {
+                return reply(StatusCode::NOT_FOUND);
+            };
+            if route.live_only && playlist_lines(&text).any(|l| l.trim() == "#EXT-X-ENDLIST") {
+                return reply(StatusCode::GONE);
+            }
+            let Some(children) = route.hls.as_mut() else {
                 return reply(StatusCode::NOT_FOUND);
             };
             children.begin();

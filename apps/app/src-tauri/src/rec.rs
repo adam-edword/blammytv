@@ -309,6 +309,10 @@ pub struct Config {
     /// The waits before the first reconnects, then `steady` between the rest.
     pub retry: Vec<Duration>,
     pub steady: Duration,
+    /// How long a connection must keep delivering before the stream counts as
+    /// back: the window and the waits start again only then. A provider that
+    /// answers 200 with a little and hangs up is down, however often it answers.
+    pub healthy: Duration,
     /// How long an HLS reader may say nothing before it counts as down, as
     /// the proxy's read timeout does for a direct stream. A live playlist
     /// that stops naming segments leaves ffmpeg alive and silent.
@@ -317,7 +321,9 @@ pub struct Config {
     /// is called Failed. ffmpeg has the first of them out within seconds of
     /// the stream's own; a feed that is not a stream (an error page served as
     /// 200) would otherwise be asked for again and again for ever, holding a
-    /// connection on the line.
+    /// connection on the line. The time the provider refuses a connection
+    /// does not count: a stream that dropped in its first seconds and is
+    /// back 40s later has had no chance to write.
     pub first_output: Duration,
     /// How often the size is read, the disk looked at and the page told.
     pub tick: Duration,
@@ -328,6 +334,11 @@ pub struct Config {
     pub settle: Duration,
     pub min_start: u64,
     pub min_run: u64,
+    /// The room a remux or a shrink needs while anything records, over its
+    /// file and `min_run`. The copy sits beside the original until its decode
+    /// check is done, and a recording writing at the same time ate the last
+    /// of the drive before it finished.
+    pub job_spare: u64,
     /// Free bytes where a folder is. None when it cannot be told.
     pub free: Free,
     /// Told whenever a record changes: status at once, size every `tick`.
@@ -356,6 +367,7 @@ impl Config {
             window: Duration::from_secs(120),
             retry: [1, 2, 5].map(Duration::from_secs).to_vec(),
             steady: Duration::from_secs(10),
+            healthy: Duration::from_secs(10),
             read_idle: Duration::from_secs(20),
             first_output: Duration::from_secs(30),
             tick: Duration::from_secs(5),
@@ -363,6 +375,7 @@ impl Config {
             settle: Duration::from_secs(2),
             min_start: MIN_TO_START,
             min_run: MIN_TO_RUN,
+            job_spare: 10 * GIB,
             free: Arc::new(free_bytes),
             emit,
             repack: false,
@@ -750,6 +763,9 @@ struct Source {
     agent: Option<String>,
     ffmpeg: PathBuf,
     read_idle: Duration,
+    /// A connect failed and none has worked since: the time `first_output`
+    /// does not count.
+    down: Arc<AtomicBool>,
 }
 
 enum Feed {
@@ -841,10 +857,12 @@ impl Conn {
 
 impl Source {
     /// A connection with bytes on it, or why not. The words never hold the link.
-    async fn connect(&self) -> Result<Conn, String> {
+    /// `again` is a reconnect: an HLS playlist that is already finished is
+    /// not read from its first segment a second time.
+    async fn connect(&self, again: bool) -> Result<Conn, String> {
         let url = lock(&self.url).clone();
         let feed = if self.hls {
-            self.hls_reader(&url).await?
+            self.hls_reader(&url, again).await?
         } else {
             let agent = mpvagent::header_value(self.agent.as_deref());
             Feed::Direct(mvproxy::open_stream(&url, agent.as_ref()).await?)
@@ -858,8 +876,12 @@ impl Source {
         .await
     }
 
-    async fn hls_reader(&self, url: &str) -> Result<Feed, String> {
-        let local = mvproxy::open_hls_as(url, self.agent.as_deref())?;
+    async fn hls_reader(&self, url: &str, again: bool) -> Result<Feed, String> {
+        let local = if again {
+            mvproxy::open_hls_again(url, self.agent.as_deref())?
+        } else {
+            mvproxy::open_hls_as(url, self.agent.as_deref())?
+        };
         let spawned = mvconvert::command(&self.ffmpeg)
             .args(reader_args(&local))
             .stdin(Stdio::piped())
@@ -1330,9 +1352,10 @@ impl Rec {
             agent: spec.user_agent,
             ffmpeg: ffmpeg.clone(),
             read_idle: self.cfg.read_idle,
+            down: Arc::new(AtomicBool::new(false)),
         };
         let origin = mvproxy::origin_of(&lock(&source.url));
-        let conn = match source.connect().await {
+        let conn = match source.connect(false).await {
             Ok(c) => c,
             Err(e) => {
                 let _ = std::fs::remove_file(&path);
@@ -1396,7 +1419,12 @@ impl Rec {
             record.id,
             if source.hls { "hls" } else { "ts" }
         );
-        let ticker = tokio::spawn(self.clone().tick(record.id.clone(), path.clone(), stop_tx));
+        let ticker = tokio::spawn(self.clone().tick(
+            record.id.clone(),
+            path.clone(),
+            stop_tx,
+            source.down.clone(),
+        ));
         let this = self.clone();
         let id = record.id.clone();
         tokio::spawn(async move {
@@ -1429,13 +1457,20 @@ impl Rec {
         child: &mut Child,
         stop: &mut Stop,
     ) -> Ended {
-        // When the stream went down, until bytes come again.
+        // When the stream went down, until a connection has delivered for
+        // `healthy`, and the tries made since. They run across reconnects: a
+        // provider that answers and hangs up is still down.
         let mut down_since: Option<Instant> = None;
+        let mut tries = 0;
+        let mut up = Instant::now();
         loop {
             let event = first(conn.next(), first(stopped(stop), child.wait())).await;
             match event {
                 Either::Left(Some(Ok(bytes))) => {
-                    down_since = None;
+                    if up.elapsed() >= self.cfg.healthy {
+                        down_since = None;
+                        tries = 0;
+                    }
                     // A stop that lands in the middle of a write leaves a torn
                     // packet at the end of the pipe, which ffmpeg drops.
                     match first(
@@ -1452,8 +1487,15 @@ impl Rec {
                 // The stream broke or ended. A live one does not end, so ask again.
                 Either::Left(_) => {
                     let since = *down_since.get_or_insert_with(Instant::now);
-                    match self.reconnect(source, id, since, stop).await {
-                        Ok(c) => conn = c,
+                    // The old connection is let go first: a provider that
+                    // counts it would refuse the new one on a full line, and
+                    // an HLS reader would run on beside its replacement.
+                    drop(conn);
+                    match self.reconnect(source, id, since, &mut tries, stop).await {
+                        Ok(c) => {
+                            conn = c;
+                            up = Instant::now();
+                        }
                         Err(ended) => return ended,
                     }
                 }
@@ -1470,9 +1512,9 @@ impl Rec {
         source: &Source,
         id: &str,
         down_since: Instant,
+        tries: &mut usize,
         stop: &mut Stop,
     ) -> Result<Conn, Ended> {
-        let mut tries = 0;
         loop {
             if down_since.elapsed() >= self.cfg.window {
                 return Err(Ended::Lost);
@@ -1480,20 +1522,23 @@ impl Rec {
             let wait = self
                 .cfg
                 .retry
-                .get(tries)
+                .get(*tries)
                 .copied()
                 .unwrap_or(self.cfg.steady);
-            tries += 1;
+            *tries += 1;
             if let Either::Left(why) = first(stopped(stop), tokio::time::sleep(wait)).await {
                 return Err(Ended::Stopped(why));
             }
             if source.expires {
                 self.fresh_link(source, id, stop).await?;
             }
-            match first(stopped(stop), source.connect()).await {
+            match first(stopped(stop), source.connect(true)).await {
                 Either::Left(why) => return Err(Ended::Stopped(why)),
-                Either::Right(Ok(c)) => return Ok(c),
-                Either::Right(Err(_)) => {}
+                Either::Right(Ok(c)) => {
+                    source.down.store(false, Ordering::SeqCst);
+                    return Ok(c);
+                }
+                Either::Right(Err(_)) => source.down.store(true, Ordering::SeqCst),
             }
         }
     }
@@ -1551,22 +1596,30 @@ impl Rec {
     /// Every `tick`: the file's size to the page, and the disk looked at. A
     /// drive under `min_run` stops the recording and keeps what there is, and
     /// a file still empty after `first_output` stops it as Failed.
-    async fn tick(self: Arc<Self>, id: String, path: PathBuf, stop: StopTx) {
+    async fn tick(self: Arc<Self>, id: String, path: PathBuf, stop: StopTx, down: Arc<AtomicBool>) {
         let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let started = Instant::now();
+        // How long the provider has been giving a connection.
+        let mut connected = Duration::ZERO;
+        let mut last = Instant::now();
         loop {
             tokio::time::sleep(self.cfg.tick).await;
+            if !down.load(Ordering::SeqCst) {
+                connected += last.elapsed();
+            }
+            last = Instant::now();
             if let Some(bytes) = size_of(&path) {
                 self.change(&id, false, |r| {
                     std::mem::replace(&mut r.bytes, bytes) != bytes
                 });
-                if bytes == 0 && started.elapsed() >= self.cfg.first_output {
+                if bytes == 0 && connected >= self.cfg.first_output {
                     ask_stop(&stop, Why::NoOutput);
                 }
             }
             if (self.cfg.free)(&folder).is_some_and(|free| free < self.cfg.min_run) {
                 ask_stop(&stop, Why::DiskFull);
             }
+            // A remux that waited for room may have it now.
+            self.kick();
         }
     }
 
@@ -1608,7 +1661,12 @@ impl Rec {
             },
         );
         log::info!("[rec] {} started: the player's buffer", record.id);
-        let ticker = tokio::spawn(self.clone().tick(record.id.clone(), path.clone(), stop_tx));
+        let ticker = tokio::spawn(self.clone().tick(
+            record.id.clone(),
+            path.clone(),
+            stop_tx,
+            Arc::new(AtomicBool::new(false)),
+        ));
         let this = self.clone();
         let id = record.id.clone();
         tokio::spawn(async move {
@@ -1708,8 +1766,9 @@ impl Rec {
 
     /// `start`, for a scheduled record the page was told was due. The recording
     /// takes the record's id, so the list shows the one row change, and stops at
-    /// the record's `stop_at`. A start that fails leaves the record Failed, with
-    /// why.
+    /// the record's `stop_at`. A start that fails leaves the record Scheduled
+    /// and says why: the page tries again until it gives up
+    /// (`rec_schedule_fail`), or the programme's end Misses it (`sched_tick`).
     pub async fn start_scheduled(
         self: &Arc<Self>,
         id: &str,
@@ -1731,11 +1790,7 @@ impl Rec {
         let _claim = Claim(self, id.to_string());
         spec.id = Some(id.to_string());
         spec.until = sched.stop_at.map(|stop| stop.saturating_sub(PAD_MS));
-        let started = self.start(spec).await;
-        if let Err(why) = &started {
-            self.fail_scheduled(id, why);
-        }
-        started
+        self.start(spec).await
     }
 
     /// Once a tick, with the time: stop the recordings that have run to their
@@ -2290,21 +2345,40 @@ impl Rec {
         lock(&self.jobs).queue.push_back((id.to_string(), job));
     }
 
-    /// A remux can always go. A shrink goes when the page has asked for them
-    /// and no recording runs or is starting (`Starting`), so it cannot fall
-    /// behind a live stream.
-    fn runnable(&self, job: Job) -> bool {
-        job == Job::Remux
-            || (*lock(&self.smaller) == Some(true)
-                && self.starting.load(Ordering::SeqCst) == 0
-                && lock(&self.live).is_empty())
+    /// A remux goes when nothing records, or when the drive has room for its
+    /// copy, `min_run` and `job_spare` on top: a copy that took the drive
+    /// down to `min_run` would stop the recording writing beside it. One that
+    /// waits is tried again as recordings end and at every `tick`. A shrink
+    /// goes when the page has asked for them and no recording runs or is
+    /// starting (`Starting`), so it cannot fall behind a live stream.
+    fn runnable(&self, id: &str, job: Job) -> bool {
+        match job {
+            Job::Remux => lock(&self.live).is_empty() || self.room_for(id),
+            Job::Shrink => {
+                *lock(&self.smaller) == Some(true)
+                    && self.starting.load(Ordering::SeqCst) == 0
+                    && lock(&self.live).is_empty()
+            }
+        }
+    }
+
+    /// The drive has `job_spare` to give a job on this recording's file. A
+    /// drive that can't be read is taken to have it, as everywhere else.
+    fn room_for(&self, id: &str) -> bool {
+        let Some(path) = self.get(id).map(|r| PathBuf::from(r.path)) else {
+            return true;
+        };
+        let need = size_of(&path).unwrap_or(0) + self.cfg.min_run + self.cfg.job_spare;
+        !path
+            .parent()
+            .is_some_and(|dir| (self.cfg.free)(dir).is_some_and(|free| free < need))
     }
 
     /// Start the thread that works through the queue, if there is work it may
     /// do and none is running.
     fn kick(self: &Arc<Self>) {
         let mut j = lock(&self.jobs);
-        if j.worker || !j.queue.iter().any(|(_, job)| self.runnable(*job)) {
+        if j.worker || !j.queue.iter().any(|(id, job)| self.runnable(id, *job)) {
             return;
         }
         j.worker = true;
@@ -2335,7 +2409,7 @@ impl Rec {
         loop {
             let (id, job, cancel) = {
                 let mut j = lock(&self.jobs);
-                let Some(at) = j.queue.iter().position(|(_, job)| self.runnable(*job)) else {
+                let Some(at) = j.queue.iter().position(|(id, job)| self.runnable(id, *job)) else {
                     j.worker = false;
                     return;
                 };
@@ -2764,7 +2838,7 @@ mod tests {
     //! on are cut to milliseconds (`Bench::new`), so none of this waits two
     //! minutes for a stream to be given up on.
     use super::*;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicU64, AtomicUsize};
 
@@ -2861,6 +2935,13 @@ mod tests {
         },
         Status(u16),
         HangUp,
+        /// 200 and these bytes, then silence with the socket open until the
+        /// client closes it. `open` counts the sockets held this way: a
+        /// provider that counts them refuses a second.
+        Stall {
+            bytes: Vec<u8>,
+            open: Arc<AtomicUsize>,
+        },
     }
 
     struct Fake {
@@ -2930,6 +3011,37 @@ mod tests {
                                 bytes.len()
                             );
                             let _ = conn.write_all(&bytes);
+                        }
+                        Reply::Stall { bytes, open } => {
+                            struct Held(Arc<AtomicUsize>);
+                            impl Drop for Held {
+                                fn drop(&mut self) {
+                                    self.0.fetch_sub(1, Ordering::SeqCst);
+                                }
+                            }
+                            let _held = Held(open);
+                            let _ = write!(
+                                conn,
+                                "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n"
+                            );
+                            if conn.write_all(&bytes).is_err() {
+                                return;
+                            }
+                            let _ = conn.set_read_timeout(Some(Duration::from_millis(50)));
+                            let by = Instant::now() + Duration::from_secs(60);
+                            let mut one = [0u8; 1];
+                            while Instant::now() < by {
+                                match conn.read(&mut one) {
+                                    Ok(0) => break,
+                                    Err(e)
+                                        if matches!(
+                                            e.kind(),
+                                            std::io::ErrorKind::WouldBlock
+                                                | std::io::ErrorKind::TimedOut
+                                        ) => {}
+                                    _ => break,
+                                }
+                            }
                         }
                         Reply::Stream {
                             bytes,
@@ -3051,6 +3163,7 @@ mod tests {
             cfg.window = Duration::from_secs(30);
             cfg.retry = vec![Duration::from_millis(100), Duration::from_millis(200)];
             cfg.steady = Duration::from_millis(300);
+            cfg.healthy = Duration::from_millis(300);
             cfg.tick = Duration::from_millis(100);
             cfg.settle = Duration::ZERO;
             cfg.read_idle = Duration::from_secs(5);
@@ -4218,6 +4331,217 @@ mod tests {
         let done = b.stop(&id);
         assert_eq!(done.status, Status::Done, "{done:?}");
         assert!(check(Path::new(&done.path)).ok);
+    }
+
+    // --- asking again (audit E1, E2, E5) ---
+
+    #[test]
+    fn a_playlist_that_has_ended_is_not_recorded_again_and_the_recording_ends_as_lost() {
+        let fake = hls_provider(hls_files());
+        let b = Bench::new("hls-ended", |c| c.window = Duration::from_millis(1500));
+        let id = b.start(&format!("{}/hls/user/hunter2/index.m3u8", fake.base));
+        let over = b.wait_over(&id, 30);
+        assert_eq!(
+            (over.status, over.reason.as_deref()),
+            (Status::Partial, Some(STREAM_LOST)),
+            "{over:?}"
+        );
+        near(&check(Path::new(&over.path)), 8.0);
+        // Each segment once, and the playlist asked for again and again.
+        assert_eq!(fake.hits("/hls/user/hunter2/index0.ts"), 1);
+        assert_eq!(fake.hits("/hls/user/hunter2/index3.ts"), 1);
+        assert!(fake.hits("/hls/user/hunter2/index.m3u8") >= 3);
+    }
+
+    #[test]
+    fn a_new_live_playlist_inside_the_window_is_recorded_on() {
+        let files = hls_files();
+        let playlist = String::from_utf8(files["index.m3u8"].clone()).unwrap();
+        let live = playlist.replace("#EXT-X-ENDLIST\n", "").into_bytes();
+        let ended = files["index.m3u8"].clone();
+        let fresh = Arc::new(AtomicBool::new(false));
+        let on = fresh.clone();
+        let fake = serve(move |r| {
+            let name = r.path.strip_prefix("/hls/user/hunter2/").unwrap_or("");
+            let name = name.split('?').next().unwrap_or("");
+            match files.get(name) {
+                Some(_) if name == "index.m3u8" => Reply::File {
+                    kind: "application/vnd.apple.mpegurl",
+                    bytes: if on.load(Ordering::SeqCst) {
+                        live.clone()
+                    } else {
+                        ended.clone()
+                    },
+                },
+                Some(bytes) => Reply::File {
+                    kind: "video/mp2t",
+                    bytes: bytes.clone(),
+                },
+                None => Reply::Status(404),
+            }
+        });
+        let b = Bench::new("hls-fresh", |c| c.window = Duration::from_secs(20));
+        let id = b.start(&format!("{}/hls/user/hunter2/index.m3u8", fake.base));
+        until("the ended playlist to be asked for again", 20, || {
+            fake.hits("/hls/user/hunter2/index.m3u8") >= 3
+        });
+        assert_eq!(b.status(&id), Status::Recording);
+        fresh.store(true, Ordering::SeqCst);
+        // The new playlist names the last segment again, and it is read again.
+        until("the live playlist to be read", 20, || {
+            fake.hits("/hls/user/hunter2/index4.ts") >= 2
+        });
+        assert_eq!(b.status(&id), Status::Recording);
+        let done = b.stop(&id);
+        assert_eq!(done.status, Status::Done, "{done:?}");
+        assert!(check(Path::new(&done.path)).ok);
+    }
+
+    #[test]
+    fn a_provider_that_answers_and_hangs_up_is_down_for_the_whole_window() {
+        // Once the recording is under way, every ask is answered 200 with a
+        // little and a hang-up. Each used to start the window again.
+        let asked = Arc::new(AtomicUsize::new(0));
+        let n = asked.clone();
+        let fake = serve(move |_| {
+            if n.fetch_add(1, Ordering::SeqCst) == 0 {
+                stream(0.0, 4.0)
+            } else {
+                Reply::Stream {
+                    bytes: vec![0u8; 400],
+                    pace: Duration::ZERO,
+                    break_it: false,
+                }
+            }
+        });
+        let b = Bench::new("junk-loop", |c| {
+            c.window = Duration::from_millis(2500);
+            c.first_output = Duration::from_secs(60);
+        });
+        let id = b.start(&format!("{}/live.ts", fake.base));
+        let t = Instant::now();
+        let over = b.wait_over(&id, 20);
+        assert_eq!(
+            (over.status, over.reason.as_deref()),
+            (Status::Partial, Some(STREAM_LOST)),
+            "{over:?}"
+        );
+        assert!(
+            t.elapsed() >= Duration::from_millis(2000),
+            "{:?}",
+            t.elapsed()
+        );
+        // The waits grew (100, 200, then 300ms): about eight asks, not 25.
+        assert!(asked.load(Ordering::SeqCst) < 14);
+    }
+
+    #[test]
+    fn a_stalled_connection_is_let_go_before_the_next_ask() {
+        // A one-stream line: the provider holds the first socket as ours until
+        // it is closed, and refuses a second meanwhile. reqwest's own 20s of
+        // silence ends the first; the next ask must find it closed.
+        let open = Arc::new(AtomicUsize::new(0));
+        let served = Arc::new(AtomicUsize::new(0));
+        let (o, sv) = (open.clone(), served.clone());
+        let fake = serve(move |_| {
+            if o.load(Ordering::SeqCst) > 0 {
+                return Reply::Status(403);
+            }
+            if sv.fetch_add(1, Ordering::SeqCst) == 0 {
+                o.fetch_add(1, Ordering::SeqCst);
+                Reply::Stall {
+                    bytes: src()[..at(2.0)].to_vec(),
+                    open: o.clone(),
+                }
+            } else {
+                stream(4.0, 8.0)
+            }
+        });
+        let b = Bench::new("stall", |c| c.window = Duration::from_secs(12));
+        let id = b.start(&format!("{}/live.ts", fake.base));
+        until("the second connection to be served", 60, || {
+            served.load(Ordering::SeqCst) >= 2
+        });
+        assert_eq!(b.status(&id), Status::Recording);
+        let done = b.stop(&id);
+        assert_eq!(done.status, Status::Done, "{done:?}");
+    }
+
+    #[test]
+    fn the_time_the_provider_refuses_does_not_count_against_an_empty_file() {
+        // Junk for the first connection, so the file stays empty, then a
+        // provider that is away longer than `first_output`, then the stream.
+        let n = Arc::new(AtomicUsize::new(0));
+        let seen = n.clone();
+        let fake = serve(move |_| match seen.fetch_add(1, Ordering::SeqCst) {
+            0 => Reply::Stream {
+                bytes: b"not a stream yet. ".repeat(10),
+                pace: Duration::ZERO,
+                break_it: true,
+            },
+            1..=6 => Reply::Status(503),
+            _ => stream(0.0, 8.0),
+        });
+        let b = Bench::new("away", |c| c.first_output = Duration::from_millis(700));
+        let id = b.start(&format!("{}/live.ts", fake.base));
+        until("the stream to be asked for again", 20, || {
+            n.load(Ordering::SeqCst) >= 8
+        });
+        let path = PathBuf::from(b.rec.get(&id).unwrap().path);
+        until("the file to have bytes", 20, || {
+            size_of(&path).unwrap_or(0) > 0
+        });
+        let done = b.stop(&id);
+        assert_eq!(done.status, Status::Done, "{done:?}");
+        assert!(done.bytes > 100_000, "{done:?}");
+    }
+
+    // --- room for a job while something records (audit E4) ---
+
+    #[test]
+    fn a_remux_waits_for_room_while_a_recording_runs_and_one_that_fits_goes_first() {
+        const MB: u64 = 1 << 20;
+        let free = Arc::new(AtomicU64::new(0));
+        let f = free.clone();
+        let b = Bench::new("job-room", move |c| {
+            c.repack = true;
+            c.min_start = MB;
+            c.min_run = MB;
+            c.job_spare = 8 * MB;
+            c.free = Arc::new(move |_| Some(f.load(Ordering::SeqCst)));
+        });
+        let (fake, _) = plan(vec![Reply::Stream {
+            bytes: src()[..at(12.0)].to_vec(),
+            pace: Duration::from_millis(200),
+            break_it: false,
+        }]);
+        free.store(500 * MB, Ordering::SeqCst);
+        let live = b.start(&format!("{}/live.ts", fake.base));
+        let big = add_finished(&b, "big", 1_000, "ts");
+        let small = add_finished(&b, "small", 2_000, "ts");
+        let cut = &src()[..at(2.0)];
+        std::fs::write(&small, cut).unwrap();
+        let (big_len, small_len) = (size_of(&big).unwrap(), cut.len() as u64);
+        assert!(small_len < big_len);
+        // Room for the small one's copy, `min_run` and the spare, not the big.
+        free.store(small_len + 9 * MB, Ordering::SeqCst);
+        b.rec.kick();
+        let remuxed = |id: &str| b.rec.get(id).unwrap().path.ends_with(".mkv");
+        until("the small one to be remuxed", 60, || remuxed("small"));
+        // Not failed, not running, still queued, with the recording going on.
+        let g = b.rec.get("big").unwrap();
+        assert_eq!(
+            (g.job, g.progress, g.job_reason.as_deref()),
+            (Some(Job::Remux), None, None),
+            "{g:?}"
+        );
+        assert!(big.exists());
+        assert_eq!(b.status(&live), Status::Recording);
+        // The drive has room: it goes by itself, with the recording still on.
+        free.store(big_len + 9 * MB, Ordering::SeqCst);
+        until("the big one to be remuxed", 60, || remuxed("big"));
+        assert_eq!(b.status(&live), Status::Recording);
+        b.stop(&live);
     }
 
     // --- the player's buffer ---
@@ -6054,7 +6378,7 @@ mod tests {
     }
 
     #[test]
-    fn a_start_that_fails_leaves_the_scheduled_record_failed_with_why() {
+    fn a_start_that_fails_leaves_the_scheduled_record_waiting_for_the_page_to_try_again() {
         let fake = serve(|_| Reply::Status(403));
         let b = Bench::new("sched-fails", |_| {});
         let r = b.rec.schedule(programme(10 * MIN as i64, 30 * MIN)).unwrap();
@@ -6064,14 +6388,29 @@ mod tests {
             .block(b.rec.start_scheduled(&r.id, b.spec(&url)))
             .unwrap_err();
         assert!(why.contains("HTTP 403"), "{why}");
-        let failed = b.rec.get(&r.id).unwrap();
+        // The page tries again (claim.ts): the record waits, due, and nothing
+        // is on disk. The programme's end Misses it if no try works.
+        let waiting = b.rec.get(&r.id).unwrap();
+        assert_eq!(waiting.status, Status::Scheduled);
+        assert!(waiting.due && waiting.reason.is_none() && waiting.ended_at.is_none());
+        assert_eq!(std::fs::read_dir(&b.out).map(|d| d.count()).unwrap_or(0), 0);
+        b.rec.sched_tick(r.stop_at.unwrap());
+        assert_eq!(b.rec.get(&r.id).unwrap().status, Status::Missed);
+        // And the page can still say it gave up, on a record that waits.
+        let again = b
+            .rec
+            .schedule(programme(10 * MIN as i64, 30 * MIN))
+            .unwrap();
+        b.rec.sched_tick(again.start_at.unwrap());
+        let why = b
+            .block(b.rec.start_scheduled(&again.id, b.spec(&url)))
+            .unwrap_err();
+        b.rec.fail_scheduled(&again.id, &why);
+        let failed = b.rec.get(&again.id).unwrap();
         assert_eq!(failed.status, Status::Failed);
         assert_eq!(failed.reason.as_deref(), Some(why.as_str()));
         assert!(!failed.due && failed.ended_at.is_some());
-        // Nothing left to start, and nothing on disk. Its row can be deleted.
-        assert_eq!(std::fs::read_dir(&b.out).map(|d| d.count()).unwrap_or(0), 0);
-        b.rec.delete(&r.id).unwrap();
-        assert!(b.rec.list().is_empty());
+        b.rec.delete(&again.id).unwrap();
     }
 
     #[test]

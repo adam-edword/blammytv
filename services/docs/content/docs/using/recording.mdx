@@ -36,6 +36,9 @@ points you to **Settings → Playback**. A recording that's running stops when
 the drive falls under 1 GB free. The file is kept and reads **Partial** with
 **Disk full.**
 
+While something records, repackaging another recording waits until the drive
+has that file's size plus 11 GB free.
+
 ## The Connection Warning
 
 A recording is a stream of its own. It uses one of the connections your
@@ -92,6 +95,9 @@ late.
 
 Two programmes back to back on a one-stream line both work. The first stops at
 its programme's end so the second can start.
+
+A start the provider refuses is tried again for up to two minutes, or until the
+programme ends. The row reads **Scheduled** meanwhile.
 
 ### Too Many at Once
 

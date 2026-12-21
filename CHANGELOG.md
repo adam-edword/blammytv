@@ -2,6 +2,21 @@
 
 What's new in the BlammyTV desktop app, newest first.
 
+## 1.2.22: Recording fixes
+
+- **A channel that goes off air no longer fills your drive.** Some providers
+  mark a stream as finished, and the app recorded it again from the start,
+  over and over.
+- **A recording recovers from a stall on a one-stream line.** The app held
+  on to the dead connection, so your provider refused the new one.
+- **Scheduled recordings keep trying for two minutes** if the provider
+  refuses or doesn't answer at the start. Back-to-back programmes on a
+  one-stream line need this.
+- Finishing one recording no longer takes the last of the drive from another
+  that is still running.
+- A stream that drops in its first few seconds gets the full two minutes to
+  come back.
+
 ## 1.2.21: Live TV fixes
 
 - **A playlist that stops working says so.** After opening from saved

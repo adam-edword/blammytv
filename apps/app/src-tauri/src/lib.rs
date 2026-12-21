@@ -1225,7 +1225,8 @@ async fn rec_pick_folder(
 /// its status and size change. `until` is a programme's end (Unix ms): the
 /// recording stops a minute after it. `schedule_id` is a scheduled record the
 /// page was told is due (`rec_schedule`): the recording takes its id and stop
-/// time, and a start that fails leaves that record Failed. `expires` is a
+/// time, and a start that fails leaves that record waiting for the page to
+/// try again. `expires` is a
 /// link that dies with the connection (a Stalker portal's): each reconnect
 /// emits `rec-link` with the id, and the page answers with `rec_set_url`.
 #[tauri::command]
