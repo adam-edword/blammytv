@@ -117,7 +117,8 @@ const event = (id, when, st, home, away, scores, broadcasts) => ({
     },
   ],
 });
-const BOARDS = {
+// Made per request: a board dated once at launch had no games today after a run crossed midnight.
+const boards = () => ({
   "football/nfl": {
     leagues: [{ id: "28", name: "NFL", abbreviation: "NFL", slug: "nfl" }],
     events: [
@@ -131,12 +132,13 @@ const BOARDS = {
     leagues: [{ id: "46", name: "NBA", abbreviation: "NBA", slug: "nba" }],
     events: [event("b1", dayAt(0, 20), "pre", team("h5", "Knicks", "NYK", "006bb6"), team("a5", "Heat", "MIA", "98002e"), [0, 0], null)],
   },
-};
+});
 const espn = (route) => {
   const url = new URL(route.request().url());
   const dates = url.searchParams.get("dates") ?? "";
-  const path = Object.keys(BOARDS).find((p) => url.pathname.includes(`/${p}/`));
-  const board = path ? BOARDS[path] : { events: [] };
+  const all = boards();
+  const path = Object.keys(all).find((p) => url.pathname.includes(`/${p}/`));
+  const board = path ? all[path] : { events: [] };
   const events = dates.length === 8 ? board.events.filter((e) => ymd(new Date(e.date)) === dates) : [];
   return route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify({ ...board, events }) });
 };
