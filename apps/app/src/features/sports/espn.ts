@@ -3,6 +3,7 @@ import { league as catalogLeague } from "./leagues";
 import { toRacing, toWeekends, type RawRacing } from "./racing";
 import { golfPath, toGolf, type RawGolf } from "./golf";
 import { dartsPath, fetchDartsDay } from "./tsdb";
+import { DARTS_ZONE, ESPN_ZONE, zoneDate, zoneDates } from "./day";
 import { isTournament } from "./model";
 import type { Competitor, Fixture, Game, GameState, Tournament } from "./model";
 import { formatClock } from "../../lib/time";
@@ -334,6 +335,12 @@ export function espnDate(date: Date): string {
   return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}`;
 }
 
+/** "2026-12-21" as that day's local midnight. */
+function dayOfZone(key: string): Date {
+  const [y, m, d] = key.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
 /**
  * One league's scoreboard as games, or an empty list.
  *
@@ -349,11 +356,19 @@ export async function fetchLeague(
   path: string,
   {
     date,
+    on,
     signal,
     ahead,
     withinDays,
   }: {
     date?: Date;
+    /**
+     * One date in the SOURCE's own calendar, "2026-12-21": ESPN's US
+     * Eastern date, or the UK one for darts. Wins over `date`, which is the
+     * viewer's local day and the wrong question for a source that files its
+     * games by another calendar (see zoneDates).
+     */
+    on?: string;
     signal?: AbortSignal;
     ahead?: boolean;
     /**
@@ -362,27 +377,24 @@ export async function fetchLeague(
      *
      * The bare `ahead` call answers for a LEAGUE, which is useless for a
      * followed club: a mid-season league hands back somebody else's
-     * fixture. Asking a range and filtering to the club is the only way to
-     * get there without a per-team endpoint, and the per-team one is worse
-     * (measured 2026-08-08: `/teams/10/schedule` on MLB is a whole season,
-     * 2.6 MB).
+     * fixture. Asking the month and filtering to the window is the only way
+     * to get there without a per-team endpoint, and the per-team one is
+     * worse (measured 2026-08-08: `/teams/10/schedule` on MLB is a whole
+     * season, 2.6 MB).
      *
-     * Bounded rather than open because the payload tracks events-in-window
-     * and ESPN caps a response at 100 events, so an open range on a
-     * daily-cadence league is megabytes to find one row. Measured over
-     * 20260808 forward:
+     * A MONTH, not a range: measured 2026-12-21, `dates=A-B` answers 400
+     * for every team sport (NBA, NFL, NHL, soccer, college) and only still
+     * works for racing and golf. `dates=YYYYMM` answers, capped at 100
+     * events unless `limit` is raised, and `limit=1000` is honoured (the
+     * NBA's December is 203). One or two months cover the window, which is
+     * then cut to the days asked for.
      *
-     * | league | 14 days        | 30 days        |
-     * |--------|----------------|----------------|
-     * | EPL    | 63 KB, 6       | 222 KB, 30     |
-     * | NFL    | (pre-season)   | 369 KB, 48     |
-     * | MLB    | 1.5 MB, 100    | 1.5 MB, 100    |
-     *
-     * MLB is the same 1.5 MB at 7, 14 and 30 days because it hits the cap
-     * either way. That is affordable precisely where it is never needed: a
-     * club that plays daily is not absent from a three-day window, so this
-     * does not fire for MLB. It fires for weekly-cadence leagues, and there
-     * 14 days is 63 KB.
+     * Bounded because the payload tracks events in the month. Measured
+     * 2026-12-21, one month: NBA 4 MB, EPL 0.7 MB, NFL 0.8 MB. That is
+     * affordable precisely where it is never needed: a club that plays
+     * daily is not absent from a five-day window, so this fires for the
+     * weekly-cadence leagues and for off-season ones, where a month is
+     * small.
      */
     withinDays?: number;
   } = {},
@@ -390,7 +402,10 @@ export async function fetchLeague(
   // Darts is not ESPN's (tsdb.ts). It answers for a DATE only: the free key
   // has no "what is next", so a bare or windowed ask is no darts, not an
   // ESPN request for a path ESPN does not have.
-  if (dartsPath(path)) return date ? fetchDartsDay(date, signal) : [];
+  if (dartsPath(path)) {
+    const day = on ? dayOfZone(on) : date;
+    return day ? fetchDartsDay(day, signal) : [];
+  }
   /**
    * A day, a SEASON, or whatever is next.
    *
@@ -416,7 +431,9 @@ export async function fetchLeague(
    * a followed racing league shows nothing at all until 1 January — the
    * exact silence #36 exists to prevent, arriving at the worst moment.
    *
-   * ESPN accepts a RANGE, confirmed against the live endpoint on 2026-08-04:
+   * ESPN accepts a RANGE for racing (and golf), confirmed against the live
+   * endpoint on 2026-08-04 and again on 2026-12-21. Team sports no longer
+   * do: they answer 400 to a range, which is why `withinDays` asks months.
    *   ?dates=2026               25 events, 2026-03-06 .. 2026-12-04
    *   ?dates=20260804-20270804  12 events, 2026-08-21 .. 2026-12-04
    * The range answers with the season still AHEAD, which is what was
@@ -432,22 +449,42 @@ export async function fetchLeague(
     to.setFullYear(to.getFullYear() + 1);
     return `${espnDate(from)}-${espnDate(to)}`;
   };
-  /** A bounded range forward from today, for `withinDays`. */
-  const within = (days: number) => {
+  const dated = on ? on.replaceAll("-", "") : date ? espnDate(date) : null;
+  if (!dated && withinDays) {
+    // The months the window touches, in ESPN's own calendar, each asked
+    // for in full and the lot cut down to the window.
     const from = new Date();
+    from.setHours(0, 0, 0, 0);
     const to = new Date(from);
-    to.setDate(to.getDate() + days);
-    return `${espnDate(from)}-${espnDate(to)}`;
-  };
-  const url =
-    `${BASE}/${path}/scoreboard` +
-    (date
-      ? `?dates=${espnDate(date)}`
-      : withinDays
-        ? `?dates=${within(withinDays)}`
-        : season
-          ? `?dates=${rolling()}`
-          : "");
+    to.setDate(to.getDate() + withinDays + 1);
+    const months = new Set(
+      [from.getTime(), to.getTime() - 1].map((t) =>
+        zoneDate(ESPN_ZONE, t).slice(0, 7).replace("-", ""),
+      ),
+    );
+    const lists = await Promise.all(
+      [...months].map((m) => scoreboard(path, `?dates=${m}&limit=1000`, signal, ahead)),
+    );
+    return dedupe(lists.flat()).filter(
+      (g) => g.start.getTime() >= from.getTime() && g.start.getTime() < to.getTime(),
+    );
+  }
+  return scoreboard(
+    path,
+    dated ? `?dates=${dated}` : season ? `?dates=${rolling()}` : "",
+    signal,
+    ahead,
+  );
+}
+
+/** One ESPN scoreboard URL's games, cached, gated and backed off. */
+async function scoreboard(
+  path: string,
+  query: string,
+  signal: AbortSignal | undefined,
+  ahead: boolean | undefined,
+): Promise<Game[]> {
+  const url = `${BASE}/${path}/scoreboard${query}`;
   const now = Date.now();
   // An aborted caller gets the same answer whether or not we happen to hold
   // the bytes. Every current caller re-checks `aborted` after its await so
@@ -556,6 +593,13 @@ export async function fetchGames(
  * league with no game today at nine in the morning still has none at eight
  * in the evening — a day's fixture list is known in advance — so the only
  * paths whose answers can still CHANGE are the ones that returned something.
+ * Darts is the exception: its day is typed by hand as it goes, so an empty
+ * answer at noon says nothing about the evening and it is always worth
+ * asking again.
+ *
+ * Given a `date`, it asks for every date the SOURCE's calendar shows over
+ * that local day (asksFor) and pools the answers; `answered` and `failed`
+ * stay per path. A caller that polls can use `results` to narrow by date.
  *
  * FAILURES COUNT AS WORTH RETRYING, which is the whole reason this returns a
  * list rather than the caller deriving one from `games`. A league that threw
@@ -575,17 +619,82 @@ export async function fetchBoard(
     ahead?: boolean;
     withinDays?: number;
   } = {},
-): Promise<{ games: Game[]; answered: string[]; failed: string[] }> {
+): Promise<BoardAnswer> {
+  const { date, ...rest } = opts;
+  return fetchAsks(date ? asksFor(paths, date) : paths.map((path) => ({ path })), rest);
+}
+
+/**
+ * One request's worth of question: a league, and a date in ITS calendar.
+ * `on` is absent for the bare "what is next" and the windowed asks.
+ */
+export interface Ask {
+  path: string;
+  on?: string;
+}
+
+/**
+ * The asks that answer for one LOCAL day: each path once per date its
+ * source's calendar shows during it (zoneDates). A day is usually two
+ * dates, so this costs about one extra request per league, and the 30
+ * second cache lets neighbouring days share the date they have in common.
+ */
+export function asksFor(paths: readonly string[], day: Date): Ask[] {
+  const et = zoneDates(ESPN_ZONE, day);
+  const uk = zoneDates(DARTS_ZONE, day);
+  return paths.flatMap((path) => (dartsPath(path) ? uk : et).map((on) => ({ path, on })));
+}
+
+/** What `fetchAsks` found, per ask as well as pooled. */
+export interface BoardAnswer {
+  games: Game[];
+  /** Paths worth asking again: see fetchBoard. */
+  answered: string[];
+  /** Paths where any ask threw. */
+  failed: string[];
+  /** Each ask with its own games, for a caller that polls by ask. */
+  results: { ask: Ask; games: Game[]; failed: boolean }[];
+}
+
+/**
+ * The asks themselves, pooled. A path is asked once per date, and its
+ * answers join into one list: the same game under two dates is one card,
+ * the live copy winning, else the later date's.
+ *
+ * `answered` is per PATH, as fetchBoard describes it, with darts always in
+ * it: its day is typed by hand as it goes, so an empty answer now says
+ * nothing about the evening, unlike a league's fixture list.
+ */
+export async function fetchAsks(
+  asks: readonly Ask[],
+  opts: { signal?: AbortSignal; ahead?: boolean; withinDays?: number } = {},
+): Promise<BoardAnswer> {
+  return answerOf(await settleAsks(asks, opts));
+}
+
+type AskResult = BoardAnswer["results"][number];
+
+async function settleAsks(
+  asks: readonly Ask[],
+  opts: { signal?: AbortSignal; ahead?: boolean; withinDays?: number },
+): Promise<AskResult[]> {
   const settled = await Promise.allSettled(
-    paths.map((p) => fetchLeague(p, opts)),
+    asks.map((ask) => fetchLeague(ask.path, { ...opts, on: ask.on })),
   );
-  const answered = paths.filter((_, i) => {
+  return asks.map((ask, i) => {
     const r = settled[i];
-    return r.status === "rejected" || r.value.length > 0;
+    return { ask, games: r.status === "fulfilled" ? r.value : [], failed: r.status === "rejected" };
   });
-  const failed = paths.filter((_, i) => settled[i].status === "rejected");
-  const ok = settled.filter((r) => r.status === "fulfilled");
-  // EVERY league failing is not a quiet day, it is an outage, and the two
+}
+
+function answerOf(results: AskResult[]): BoardAnswer {
+  const paths = [...new Set(results.map((r) => r.ask.path))];
+  const of = (path: string) => results.filter((r) => r.ask.path === path);
+  const answered = paths.filter(
+    (p) => dartsPath(p) || of(p).some((r) => r.failed || r.games.length > 0),
+  );
+  const failed = paths.filter((p) => of(p).some((r) => r.failed));
+  // EVERY ask failing is not a quiet day, it is an outage, and the two
   // looked identical: allSettled never rejects, so the screen's own
   // "Couldn't reach the schedule" could not render and a dead connection
   // was reported as "Nothing on today". On a Saturday that is simply false.
@@ -593,18 +702,46 @@ export async function fetchBoard(
   // One league failing still degrades quietly, which is the paragraph above
   // and still right: a board with four sports on it beats an error page
   // because the NHL is having a bad night.
-  if (settled.length > 0 && ok.length === 0) {
+  if (results.length > 0 && results.every((r) => r.failed)) {
     throw new Error("every league failed");
   }
   return {
-    games: dedupe(ok.flatMap((r) => (r as PromiseFulfilledResult<Game[]>).value)),
-    answered: [...answered],
+    games: dedupe(results.flatMap((r) => r.games)),
+    answered,
     failed,
+    results,
   };
 }
 
 /**
- * One card per id, because two leagues can serve the same event.
+ * Several local days at once, each settled on its own like a `fetchBoard`
+ * per day, but every path and date asked for ONCE: neighbouring days share
+ * a date of the source's, and two asks for it in flight together would both
+ * go out (the cache only holds what has landed).
+ */
+export async function fetchDays(
+  paths: readonly string[],
+  days: readonly Date[],
+  opts: { signal?: AbortSignal } = {},
+): Promise<PromiseSettledResult<BoardAnswer>[]> {
+  const per = days.map((day) => asksFor(paths, day));
+  const key = (a: Ask) => `${a.path}|${a.on}`;
+  const unique = new Map(per.flat().map((a) => [key(a), a]));
+  const results = new Map(
+    (await settleAsks([...unique.values()], opts)).map((r) => [key(r.ask), r]),
+  );
+  return per.map((asks) => {
+    try {
+      return { status: "fulfilled", value: answerOf(asks.map((a) => results.get(key(a))!)) };
+    } catch (reason) {
+      return { status: "rejected", reason };
+    }
+  });
+}
+
+/**
+ * One card per id, because two leagues can serve the same event, and one
+ * league can serve it under two dates.
  *
  * Only tournaments can collide, by construction: a fixture's id carries its
  * league path, so nothing else in the catalog can name the same card. Tennis
@@ -630,6 +767,10 @@ export function dedupe(games: Game[]): Game[] {
         ...seen,
         keys: [...new Set([...seen.keys, ...game.keys])],
       });
+    } else if (game.state === "live" || seen.state !== "live") {
+      // The same game under two dates (a day pooled from two of the
+      // source's): the live copy wins, else the one asked for later.
+      by.set(game.id, game);
     }
   }
   return [...by.values()];

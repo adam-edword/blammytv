@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { keepStable, pollDelay, presumedMatches, reachTargets, withChannels } from "./useGames";
+import { keepStable, pollAsks, pollDelay, presumedMatches, reachTargets, todayAfterTick, withChannels } from "./useGames";
+import type { BoardAnswer } from "./espn";
 import { indexChannels } from "./matcher";
 import type { Fixture } from "./model";
 
@@ -632,5 +633,63 @@ describe("pollDelay", () => {
     // Stopping is the option this item deliberately did NOT take.
     expect(pollDelay(true)).toBeGreaterThan(0);
     expect(Number.isFinite(pollDelay(true))).toBe(true);
+  });
+});
+
+describe("pollAsks", () => {
+  const ask = (path: string, on: string) => ({ path, on });
+  const answer = (rows: [string, string, boolean, ...Fixture[]][]): BoardAnswer => ({
+    games: [],
+    answered: [],
+    failed: [],
+    results: rows.map(([path, on, failed, ...games]) => ({ ask: ask(path, on), failed, games })),
+  });
+  it("keeps the dates that put a game on today, the ones that failed, and darts", () => {
+    const mine = game("mine", { start: new Date(2026, 6, 26, 19) });
+    const tomorrows = game("tomorrows", { start: new Date(2026, 6, 27, 1) });
+    const out = pollAsks(
+      answer([
+        ["nba", "2026-07-26", false, mine],
+        // Something on, but it lands on another local day: nothing for today.
+        ["nba", "2026-07-27", false, tomorrows],
+        ["nhl", "2026-07-26", false],
+        ["nhl", "2026-07-27", true],
+        ["darts/pdc", "2026-07-26", false],
+      ]),
+      [mine],
+    );
+    expect(out).toEqual([ask("nba", "2026-07-26"), ask("nhl", "2026-07-27"), ask("darts/pdc", "2026-07-26")]);
+  });
+});
+
+describe("todayAfterTick", () => {
+  const d0 = new Date(2026, 6, 26);
+  const lastNight = (state: "live" | "final") =>
+    game("late", { state, start: new Date(2026, 6, 25, 22) });
+
+  it("keeps last night's game after it finishes, so the theater reaches Final", () => {
+    // It was live at midnight and the board kept it. When it ends onDay no
+    // longer does, and the theater falls back to the copy from its click.
+    const prev = [lastNight("live"), game("tonight", { state: "pre", start: new Date(2026, 6, 26, 19) })];
+    const fresh = [lastNight("final"), game("tonight", { state: "pre", start: new Date(2026, 6, 26, 19) })];
+    const out = todayAfterTick(prev, fresh, d0);
+    expect(out.map((g) => [g.id, g.state])).toEqual([
+      ["late", "final"],
+      ["tonight", "pre"],
+    ]);
+    // And it stays through the ticks after, once it is final in `prev` too.
+    expect(todayAfterTick(out, fresh, d0).map((g) => g.id)).toEqual(["late", "tonight"]);
+  });
+
+  it("does not keep a game ESPN has stopped sending, or one that moved to another day", () => {
+    const prev = [lastNight("live")];
+    expect(todayAfterTick(prev, [], d0)).toEqual([]);
+    const moved = game("late", { state: "pre", start: new Date(2026, 6, 28, 19) });
+    expect(todayAfterTick(prev, [moved], d0)).toEqual([]);
+  });
+
+  it("leaves today as onDay has it when nothing from last night is on the board", () => {
+    const fresh = [game("a", { start: new Date(2026, 6, 26, 12) }), game("old", { state: "final", start: new Date(2026, 6, 25, 12) })];
+    expect(todayAfterTick([], fresh, d0).map((g) => g.id)).toEqual(["a"]);
   });
 });

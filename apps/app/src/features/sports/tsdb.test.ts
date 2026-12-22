@@ -9,6 +9,7 @@ import day4 from "./fixtures/pdc-darts-day-2026-12-14.json";
 import day6 from "./fixtures/pdc-darts-day-2026-12-16.json";
 import day7 from "./fixtures/pdc-darts-day-2026-12-17.json";
 import day8 from "./fixtures/pdc-darts-day-2026-12-18.json";
+import day10 from "./fixtures/pdc-darts-day-2026-12-21.json";
 
 /* Real responses from the free key, saved 2026-12-17. The matches are
  * hand-typed text, so these assert on the source's own noise. */
@@ -79,12 +80,38 @@ describe("parseDartsDay", () => {
     expect(m.home.sets).toHaveLength(3);
   });
 
-  it("does not invent a winner from a `v` that has set scores", () => {
+  it("reads a `v` that has set scores as played, the sets won from the brackets", () => {
     const m = parse(day6).matches.find((x) => x.home.name === "Luke Humphries");
     expect(m?.away.name).toBe("Owen Bates");
-    expect(m?.state).toBe("pre");
-    expect(m?.home.score).toBeUndefined();
-    expect(m?.home.sets).toBeUndefined();
+    expect(m?.state).toBe("final");
+    expect([m?.home.score, m?.away.score]).toEqual([3, 0]);
+    expect(m?.home.sets?.map((s) => s.games)).toEqual([3, 3, 3]);
+    expect(m?.away.sets?.map((s) => s.games)).toEqual([0, 2, 0]);
+    // No set won by either side: nothing to take a winner from.
+    const tied = parseDartsDay({ ...ev(day6), strResult: "A One v B Two (2-2)" });
+    expect(tied?.matches[0].state).toBe("pre");
+  });
+
+  it("reads a session typed with no numbers in front of the lines", () => {
+    // Real, 2026-12-21: the evening session had no match numbers, and the
+    // day was read as four matches and called final during the session.
+    const t = parse(day10, utc("2026-12-21T20:00:00Z"));
+    expect(t.matches).toHaveLength(8);
+    expect(t.matches.slice(0, 4).every((m) => m.state === "final")).toBe(true);
+    // Cross v Pietreczko is a `v` with set scores: played.
+    const cross = t.matches.find((m) => m.home.name === "Rob Cross");
+    expect([cross?.home.score, cross?.away.score]).toEqual([3, 0]);
+    const evening = t.matches.slice(4);
+    expect(evening.map((m) => m.home.name)).toEqual([
+      "Martin Schindler",
+      "Joe Hunt",
+      "Luke Humphries",
+      "Nathan Aspinall",
+    ]);
+    expect(evening.every((m) => m.state === "pre" && m.start.toISOString() === "2026-12-21T19:00:00.000Z")).toBe(true);
+    // A session in progress reads live, not final.
+    expect(t.state).toBe("live");
+    expect(t.status).toBe("In Session");
   });
 
   it("keeps apostrophes and multi-word surnames whole", () => {
@@ -206,7 +233,8 @@ describe("the darts fetch", () => {
     vi.setSystemTime(new Date(2026, 11, 17, 12, 0));
     const f = answer(day7);
     globalThis.fetch = f as unknown as typeof fetch;
-    const past = new Date(2026, 11, 16);
+    // Days over, not hours: see the next test for a date only just past.
+    const past = new Date(2026, 11, 12);
     const today = new Date(2026, 11, 17);
     await fetchDartsDay(past);
     await fetchDartsDay(today);
@@ -220,6 +248,35 @@ describe("the darts fetch", () => {
     await fetchDartsDay(today);
     // Today again; the past date never.
     expect(f).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not keep an answer fetched while its date was still running", async () => {
+    // Fetched mid-session, the answer reads "In Session" with no results.
+    // Once the date was past it was kept for good, so the app left open
+    // overnight showed that for the rest of the run. Results are typed late,
+    // so only an answer from 36 hours after the date ended is final.
+    vi.useFakeTimers();
+    const f = answer(day7);
+    globalThis.fetch = f as unknown as typeof fetch;
+    const date = new Date(2026, 11, 17);
+    vi.setSystemTime(new Date("2026-12-17T20:00:00Z"));
+    await fetchDartsDay(date);
+    expect(f).toHaveBeenCalledTimes(1);
+    // The next morning: the date is past, and the answer is not settled.
+    vi.setSystemTime(new Date("2026-12-18T10:00:00Z"));
+    await fetchDartsDay(date);
+    expect(f).toHaveBeenCalledTimes(2);
+    // Still inside the 36 hours after the date's end.
+    vi.setSystemTime(new Date("2026-12-19T11:00:00Z"));
+    await fetchDartsDay(date);
+    expect(f).toHaveBeenCalledTimes(3);
+    // Past them: asked once more, and that answer is kept.
+    vi.setSystemTime(new Date("2026-12-19T13:00:00Z"));
+    await fetchDartsDay(date);
+    expect(f).toHaveBeenCalledTimes(4);
+    vi.setSystemTime(new Date("2026-12-25T13:00:00Z"));
+    await fetchDartsDay(date);
+    expect(f).toHaveBeenCalledTimes(4);
   });
 
   it("does not hammer after a failure, and asks again after a minute", async () => {

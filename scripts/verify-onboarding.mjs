@@ -78,6 +78,31 @@ if (!FAST) {
   await page.close();
 }
 
+// 3b. Fluent draws its own title bar and pane in place of the header, and they
+//     sit under the overlay too: inert, and out of reach of Tab.
+{
+  const page = await newPage({ "blammytv.themePack": JSON.stringify({ v: 1, data: "fluent" }) });
+  await page.goto("http://localhost:4173/?onboarding=1");
+  await page.waitForSelector(".onb");
+  await page.waitForSelector(".app-shell > .flc-title", { state: "attached", timeout: 20_000 });
+  const inert = await page.evaluate(() =>
+    [".app-shell > .flc-title", ".app-shell > .flc-pane", ".app-shell > .app-main"].map((q) => document.querySelector(q)?.hasAttribute("inert")));
+  check("Fluent: its title bar, pane and the app are inert behind the overlay", inert.every((v) => v === true), inert.join());
+  // The overlay sits in the shell itself, so its own controls do not count.
+  let escaped = 0;
+  const where = new Set();
+  for (let i = 0; i < 40; i++) {
+    await page.keyboard.press("Tab");
+    const at = await page.evaluate(() => {
+      const a = document.activeElement;
+      return a?.closest(".app-shell") && !a.closest(".onb") ? `${a.tagName}.${a.className} in ${a.closest("[class]:not(.app-shell)")?.className}` : null;
+    });
+    if (at) { escaped++; where.add(at); }
+  }
+  check("Fluent: 40 Tabs never reach what is behind it", escaped === 0, `${escaped} escaped: ${[...where].slice(0, 3).join(" | ")}`);
+  await page.close();
+}
+
 // 4. Full walk: verification on both source steps, all saves, finale.
 {
   const page = await newPage();

@@ -265,7 +265,7 @@ export function Onboarding({ onDone, onFinish }: { onDone: () => void; onFinish?
   // overlay). Chromium/WebView2 support inert natively.
   useEffect(() => {
     const els = document.querySelectorAll<HTMLElement>(
-      ".app-shell > .header, .app-shell > .app-main",
+      ".app-shell > .header, .app-shell > .flc-title, .app-shell > .flc-pane, .app-shell > .app-main",
     );
     els.forEach((el) => el.setAttribute("inert", ""));
     return () => els.forEach((el) => el.removeAttribute("inert"));

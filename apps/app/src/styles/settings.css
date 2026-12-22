@@ -1243,12 +1243,6 @@ input.rowcap__value--edit:focus-visible {
   place-items: center;
 }
 
-/* Armed (first click): the ✕ becomes a "Sure?" in the danger voice —
- * the Clear All Login Info arm/confirm language, on the row scale. */
-.playlist-row__delete--armed {
-  font-family: var(--font-headline);
-}
-
 /* Load/guide status under a playlist's source line — the reportable reason
  * when everything says "No Information" (installed builds have no console). */
 .playlist-row__status {

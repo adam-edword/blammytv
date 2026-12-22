@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { onDay } from "./day";
-import { DEFAULT_LEAGUES, fetchBoard } from "./espn";
+import { DEFAULT_LEAGUES, asksFor, fetchAsks, fetchBoard, fetchDays } from "./espn";
+import type { Ask, BoardAnswer } from "./espn";
+import { dartsPath } from "./tsdb";
 import { CARD_CONFIDENCE, clubsOf, matchGame, railFor } from "./matcher";
 import type { Catalog, Match, Shared } from "./matcher";
 import { gameTeamKeys } from "./follows";
@@ -69,15 +71,12 @@ const DAYS = 5;
 /**
  * How far forward to look for a followed club's next game (#40).
  *
- * Bounded because the payload tracks events-in-window and ESPN caps a
- * response at 100 events, so an open range on a daily-cadence league is
- * megabytes to find one row. Measured 2026-08-08 from that date forward:
- * the Premier League is 63 KB / 6 events at 14 days and 222 KB / 30 at 30;
- * MLB is 1.5 MB / 100 at 7, 14 AND 30, i.e. capped whatever you ask.
- *
- * MLB being expensive is the argument FOR 14 rather than against it: a club
- * that plays daily is never absent from a three-day window, so this never
- * fires for MLB. It fires for weekly-cadence leagues, where it is 63 KB.
+ * Asked as the month or two the window touches, then cut to the window (see
+ * fetchLeague's `withinDays`): ESPN no longer answers a range for team
+ * sports, and a month is capped at 100 events unless asked for more. A club
+ * that plays daily is never absent from a five-day window, so this does not
+ * fire for those leagues; it fires for weekly-cadence ones, where a month is
+ * a few dozen events.
  */
 const CLUB_REACH_DAYS = 14;
 
@@ -157,7 +156,7 @@ export interface Day {
  *                  itself can sit idle for the whole window.
  *
  * A league already in `missing` is dropped from the club grouping: it is
- * about to be asked "what is next" anyway, and asking it again with a range
+ * about to be asked "what is next" anyway, and asking it again for a window
  * would be two requests for one league.
  */
 /**
@@ -170,6 +169,48 @@ export interface Day {
  */
 export function pollDelay(watching: boolean): number {
   return watching ? WATCHING_REFRESH_MS : REFRESH_MS;
+}
+
+/**
+ * Which asks the tick repeats, from the first full look at today.
+ *
+ * A path and a date of the source's, kept when it FAILED (retry), is darts
+ * (typed as it goes, so empty now says nothing about the evening), or put a
+ * game on today's board (`onToday`). A date whose games all land on another
+ * local day is not worth asking again for today: it is another day's board
+ * that will show them.
+ */
+export function pollAsks(answer: BoardAnswer, onToday: readonly Game[]): Ask[] {
+  const landed = new Set(onToday.map((g) => g.id));
+  return answer.results
+    .filter((r) => r.failed || dartsPath(r.ask.path) || r.games.some((g) => landed.has(g.id)))
+    .map((r) => r.ask);
+}
+
+/**
+ * Today's games after a tick: what started today or is live, plus a game
+ * from last night that was live on the board and has finished since.
+ *
+ * `onDay` keeps a game from last night only while it is live, so the moment
+ * one ends after midnight it would leave the board, and the theater that was
+ * following it (it looks its game up here) would be left on the copy from
+ * when it was opened and never reach Final. It stays, as its fresh copy,
+ * until the date rolls and the board is rebuilt.
+ */
+export function todayAfterTick(prev: readonly Game[], games: Game[], d0: Date): Game[] {
+  const next = onDay(games, d0, true);
+  const have = new Set(next.map((g) => g.id));
+  // On today's board and started before it: only a live game gets there, so
+  // this is last night's game, whatever state it is in now.
+  const carried = prev
+    .filter((g) => g.start.getTime() < d0.getTime() && !have.has(g.id))
+    .flatMap((g) => {
+      const now = games.find((x) => x.id === g.id);
+      return now && now.start.getTime() < d0.getTime() ? [now] : [];
+    });
+  return carried.length === 0
+    ? next
+    : [...next, ...carried].sort((a, b) => a.start.getTime() - b.start.getTime());
 }
 
 export function reachTargets(
@@ -410,19 +451,21 @@ export function useGames(
     let boarding = false;
 
     /**
-     * The paths the 90 second tick actually asks for.
+     * The asks the 90 second tick actually makes: a path and a date of the
+     * source's calendar (a local day is usually two of those).
      *
      * Starts as everything and NARROWS after the first full load to the
-     * leagues that answered with something (or failed and deserve another
-     * go). With an empty follow store the fetch list is now all 151 catalog
-     * leagues, of which 20 had anything on when it was measured, so this is
-     * the difference between ~100 requests a minute and ~13. See fetchBoard
-     * for why a day's empty leagues cannot become non-empty later.
+     * pairs that failed (and deserve another go), that are darts, or that
+     * put something on today. With an empty follow store the fetch list is
+     * now all 151 catalog leagues, of which 20 had anything on when it was
+     * measured, so this is the difference between ~100 requests a minute
+     * and ~13. See fetchBoard for why a day's empty leagues cannot become
+     * non-empty later, and pollAsks for what it keeps.
      *
      * Reset by `loadAll`, so a date roll re-widens to the whole list before
      * narrowing again on the new day's answers.
      */
-    let polling: readonly string[] = paths;
+    let polling: readonly Ask[] = asksFor(paths, dates[0]);
 
     const loadAll = async () => {
       const mine = ++gen;
@@ -430,7 +473,7 @@ export function useGames(
       boardGen.current++;
       boarded = false;
       boarding = true;
-      polling = paths;
+      polling = asksFor(paths, dates[0]);
       setAhead([]);
       // A date roll comes through here, and these days are offsets from
       // today: yesterday's day six is today's day five. Drop them rather
@@ -442,16 +485,14 @@ export function useGames(
         // Settled, not all: one day that could not be read (fetchBoard
         // throws only when every league failed for it) threw the whole
         // window away, today included.
-        const all = await Promise.allSettled(
-          dates.map((date) => fetchBoard(paths, { date, signal: ac.signal })),
-        );
+        const all = await fetchDays(paths, dates, { signal: ac.signal });
         if (ac.signal.aborted || mine !== gen) return;
         const today = all[0];
         if (today.status === "rejected") throw today.reason;
         // TODAY's answers only. Day two having a game does not make that
         // league worth re-asking about today, which is the only day the
         // tick refreshes.
-        polling = today.value.answered;
+        polling = pollAsks(today.value, onDay(today.value.games, dates[0], true));
         const window = dates.map((date, i) => {
           const day = all[i];
           return {
@@ -603,10 +644,7 @@ export function useGames(
       // scored against the new day's list.
       const asking = polling;
       try {
-        const { games } = await fetchBoard(asking, {
-          date: d0,
-          signal: ac.signal,
-        });
+        const { games } = await fetchAsks(asking, { signal: ac.signal });
         if (ac.signal.aborted || mine !== todayGen) return;
         setDays((prev) =>
           prev.length === 0
@@ -614,7 +652,7 @@ export function useGames(
             : [
                 {
                   date: d0,
-                  games: keepStable(prev[0].games, onDay(games, d0, true)),
+                  games: keepStable(prev[0].games, todayAfterTick(prev[0].games, games, d0)),
                 },
                 ...prev.slice(1),
               ],
@@ -742,13 +780,13 @@ export function useGames(
           d.setDate(d.getDate() + from + walked + i);
           return d;
         });
-        const all = await Promise.all(
-          dates.map((date) => fetchBoard(paths, { date })),
-        );
+        const all = await fetchDays(paths, dates);
         for (const [i, date] of dates.entries()) {
+          const answer = all[i];
+          if (answer.status === "rejected") throw answer.reason;
           // `false`: onDay's third argument is "is this today", and by
           // construction none of these are.
-          const day = { date, games: onDay(all[i].games, date, false) };
+          const day = { date, games: onDay(answer.value.games, date, false) };
           got.push(day);
           games += day.games.length;
         }

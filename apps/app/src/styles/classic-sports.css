@@ -167,6 +167,26 @@
 :root[data-theme-pack="classic"] .cl-tv li:focus-visible > .cl-tv__n .cl-tv__lb.is-sel {
   outline-color: #ffff00;
 }
+/* A league's star: at the row's right edge, plain until it is a favorite. */
+:root[data-theme-pack="classic"] .cl-tv__fav {
+  flex: none;
+  margin: 0 2px 0 auto;
+  height: 16px;
+  padding: 0 3px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--cl-ink);
+  font: 11px/16px var(--cl-font);
+  cursor: default;
+}
+:root[data-theme-pack="classic"] .cl-tv__fav.is-on {
+  color: #8a6d00;
+}
+:root[data-theme-pack="classic"] .cl-tv__fav:focus-visible {
+  outline: 1px dotted var(--cl-ink);
+  outline-offset: -1px;
+}
 :root[data-theme-pack="classic"] .cl-sports__clear {
   flex: none;
   align-self: flex-start;

@@ -199,8 +199,8 @@ const event = (offset, i) => {
  * densely-scheduled league in the fixture there was never anything to pile
  * up, and the check passed against code that still had the pile in it.
  *
- * The reach asks as a RANGE (`dates=A-B`), which is how it is told apart
- * from the window's per-day asks below.
+ * The reach asks for a MONTH (`dates=YYYYMM`; a range answers 400 for team
+ * sports), which is how it is told apart from the window's per-day asks below.
  */
 const SPARSE = "basketball/nba";
 const SPARSE_DAY = 40;
@@ -247,9 +247,9 @@ await page.route(/site\.api\.espn\.com/, async (route) => {
   const sparse = url.pathname.includes(SPARSE);
   // The league reach asks with NO dates param at all — that bare call is
   // what makes ESPN hand back a league's next fixture. The club reach asks
-  // as a range. The window asks one day at a time. Only the first two are
-  // the reach, and testing for a range alone missed the one that matters.
-  const isReach = dates === "" || dates.includes("-");
+  // as a month. The window asks one day at a time. Only the first two are
+  // the reach, and testing for one form alone missed the one that matters.
+  const isReach = dates === "" || dates.includes("-") || dates.length === 6;
   const body = isReach
     ? sparse
       ? sparseAhead()
@@ -551,7 +551,7 @@ if (process.env.SHOT_DIR)
   await slow.route(/site\.api\.espn\.com/, async (route) => {
     const dates = new URL(route.request().url()).searchParams.get("dates") ?? "";
     await new Promise((r) => setTimeout(r, 2500));
-    const body = dates === "" || dates.includes("-") ? { events: [] } : boardFor(dates);
+    const body = dates === "" || dates.includes("-") || dates.length === 6 ? { events: [] } : boardFor(dates);
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) }).catch(() => {});
   });
   await slow.route(/a\.espncdn\.com/, (route) => route.abort());

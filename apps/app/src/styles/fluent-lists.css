@@ -201,7 +201,7 @@
   background: var(--fll-select);
 }
 :root[data-theme-pack="fluent"] .fl-nav[aria-current="true"]::before,
-:root[data-theme-pack="fluent"] .fl-nav[aria-pressed="true"]:not(.fl-nav--flag)::before {
+:root[data-theme-pack="fluent"] .fl-nav[aria-pressed="true"]::before {
   content: "";
   position: absolute;
   left: 0;

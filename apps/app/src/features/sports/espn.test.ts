@@ -5,6 +5,7 @@ import {
   DEFAULT_LEAGUES,
   espnDate,
   fetchBoard,
+  fetchDays,
   fetchGames,
   fetchLeague,
   resetEspnCache,
@@ -833,11 +834,15 @@ describe("cache and backoff", () => {
   it("does not confuse two date windows of the same league", async () => {
     // The club reach asks a range while the board asks a day; caching those
     // together would hand the board a fortnight of fixtures.
-    const fetchMock = vi.fn(async () => ok());
+    const fetchMock = vi.fn(async (_url: string) => ok());
     vi.stubGlobal("fetch", fetchMock);
     await fetchLeague("soccer/eng.1");
     await fetchLeague("soccer/eng.1", { withinDays: 14 });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // The bare call once, then the window's months (one or two, by the date).
+    const urls = fetchMock.mock.calls.map((c) => c[0]);
+    expect(urls[0]).toMatch(/scoreboard$/);
+    expect(urls.length).toBeGreaterThanOrEqual(2);
+    expect(urls.slice(1).every((u) => /\?dates=\d{6}&limit=1000$/.test(u))).toBe(true);
   });
 
   it("backs off after a failure instead of asking again", async () => {
@@ -934,5 +939,143 @@ describe("cache housekeeping", () => {
     await fetchLeague("baseball/mlb", { date: day(999) });
     expect(cacheSize()).toBe(1);
     vi.useRealTimers();
+  });
+});
+
+describe("a local day is several of ESPN's dates", () => {
+  // These run in Pacific/Honolulu (vite.config): its Jul 4 is 10:00 UTC that
+  // day to 10:00 UTC the next, which is ESPN's Jul 4 and Jul 5 (US Eastern).
+  const event = (id: string, date: string, state: "pre" | "in" | "post" = "pre") => ({
+    id,
+    date,
+    competitions: [
+      {
+        id,
+        date,
+        status: { type: { state, completed: state === "post" } },
+        competitors: [
+          { homeAway: "home", score: "0", team: { id: "1", displayName: "Home", abbreviation: "HOM" } },
+          { homeAway: "away", score: "0", team: { id: "2", displayName: "Away", abbreviation: "AWY" } },
+        ],
+      },
+    ],
+  });
+  /** The wire: each `dates` answered from `byDate`, every other empty. */
+  const wire = (byDate: Record<string, unknown[]>) => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        const dates = new URL(url).searchParams.get("dates") ?? "";
+        return { ok: true, json: async () => ({ events: byDate[dates] ?? [] }) } as unknown as Response;
+      }),
+    );
+    return urls;
+  };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 5, 1, 12));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  const day = new Date(2026, 6, 4);
+
+  it("asks every date the day touches, and finds the game filed under the later one", async () => {
+    // 19:00 on Jul 4 in Honolulu, 01:00 Jul 5 in New York: ESPN has it
+    // under Jul 5, and asking only for the viewer's Jul 4 never finds it.
+    const urls = wire({ "20260705": [event("late", "2026-07-05T05:00Z")] });
+    const { games } = await fetchBoard(["basketball/nba"], { date: day });
+    expect(urls.map((u) => u.split("dates=")[1]).sort()).toEqual(["20260704", "20260705"]);
+    expect(games.map((g) => g.id)).toEqual(["espn-basketball/nba-late"]);
+  });
+
+  it("is one card when two dates carry the same game, and the live copy wins", async () => {
+    wire({
+      "20260704": [event("same", "2026-07-04T23:00Z", "in")],
+      "20260705": [event("same", "2026-07-04T23:00Z", "pre")],
+    });
+    const { games } = await fetchBoard(["basketball/nba"], { date: day });
+    expect(games).toHaveLength(1);
+    expect(games[0].state).toBe("live");
+  });
+
+  it("does not say a league is out of it because one of its dates failed", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.endsWith("20260705")) throw new Error("boom");
+        return { ok: true, json: async () => ({ events: [] }) } as unknown as Response;
+      }),
+    );
+    const out = await fetchBoard(["basketball/nba"], { date: day });
+    // Worth asking again, but the day still loaded.
+    expect(out.failed).toEqual(["basketball/nba"]);
+    expect(out.answered).toEqual(["basketball/nba"]);
+  });
+
+  it("counts darts as worth asking again even when nothing is typed yet", async () => {
+    wire({});
+    const out = await fetchBoard(["darts/pdc", "basketball/nba"], { date: day });
+    expect(out.answered).toEqual(["darts/pdc"]);
+  });
+
+  it("also asks the date before for today, while a game from last night may still be on", async () => {
+    // Half past midnight in Honolulu is 05:30 UTC, and six hours back is
+    // still the evening before in New York (EST).
+    vi.setSystemTime(new Date(2026, 11, 21, 0, 30));
+    const urls = wire({});
+    await fetchBoard(["basketball/nba"], { date: new Date(2026, 11, 21) });
+    expect(urls.map((u) => u.split("dates=")[1]).sort()).toEqual(["20261220", "20261221", "20261222"]);
+  });
+
+  it("asks for a club's window by month, with the room for a whole month", async () => {
+    // A range answers 400 for team sports (measured 2026-12-21). From Jun 20
+    // the 14 days touch June and July; ESPN's answer is the whole month, cut
+    // to the window.
+    const urls = wire({
+      "202606": [event("in", "2026-06-25T23:00Z"), event("before", "2026-06-02T23:00Z")],
+      "202607": [event("out", "2026-07-20T23:00Z"), event("also-in", "2026-07-03T23:00Z")],
+    });
+    vi.setSystemTime(new Date(2026, 5, 20, 12));
+    const games = await fetchLeague("football/nfl", { withinDays: 14 });
+    expect(urls.sort()).toEqual([
+      "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?dates=202606&limit=1000",
+      "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?dates=202607&limit=1000",
+    ]);
+    expect(games.map((g) => g.id).sort()).toEqual(["espn-football/nfl-also-in", "espn-football/nfl-in"]);
+  });
+
+  it("keeps the live copy when two copies of one game are folded", () => {
+    const [live] = toGames({ events: [event("g", "2026-07-04T23:00Z", "in")] }, "baseball/mlb");
+    const [pre] = toGames({ events: [event("g", "2026-07-04T23:00Z", "pre")] }, "baseball/mlb");
+    const [post] = toGames({ events: [event("g", "2026-07-04T23:00Z", "post")] }, "baseball/mlb");
+    expect(dedupe([live, pre])[0].state).toBe("live");
+    expect(dedupe([pre, live])[0].state).toBe("live");
+    // Neither live: the later one, which was asked for later.
+    expect(dedupe([pre, post])[0].state).toBe("final");
+  });
+
+  it("asks a date two neighbouring days share once, not twice", async () => {
+    // Both days are in flight together, so the cache has nothing to hand
+    // the second: only asking once up front saves the request.
+    const urls = wire({});
+    const out = await fetchDays(["basketball/nba"], [day, new Date(2026, 6, 5)]);
+    expect(urls.map((u) => u.split("dates=")[1]).sort()).toEqual(["20260704", "20260705", "20260706"]);
+    expect(out.map((o) => o.status)).toEqual(["fulfilled", "fulfilled"]);
+  });
+
+  it("settles each day on its own", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (/20260706|20260707/.test(url)) throw new Error("boom");
+        return { ok: true, json: async () => ({ events: [] }) } as unknown as Response;
+      }),
+    );
+    const out = await fetchDays(["basketball/nba"], [day, new Date(2026, 6, 6)]);
+    expect(out.map((o) => o.status)).toEqual(["fulfilled", "rejected"]);
   });
 });

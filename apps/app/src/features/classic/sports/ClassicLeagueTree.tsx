@@ -1,7 +1,10 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { SPORTS } from "../../sports/leagues";
-import type { Follows } from "../../sports/follows";
+import { toggleLeague, type Follows } from "../../sports/follows";
+
+/** How long an armed remove stays armed (FluentLeagues' ARM_MS). */
+const ARM_MS = 4000;
 
 /**
  * The Sports board's leagues as an Explorer tree (plan 035): Sports at the
@@ -14,17 +17,24 @@ import type { Follows } from "../../sports/follows";
  * filter) and only the +/- box or a double-click on the label opens and
  * closes it. Sports holding a league you follow or have picked start open.
  *
+ * A league row also has a star, to add it to Favorites or take it out, as
+ * Fluent's list does: removing takes a second click, so a stray one does not
+ * drop a league off the board. The star takes the tab stop its row has, so
+ * Tab goes from a row to its star and then out of the tree.
+ *
  * Arrow keys walk the visible rows, Right opens a folder (or steps into it),
  * Left closes it (or steps out), Enter and Space select. One row is in the
  * tab order at a time.
  */
 export function ClassicLeagueTree({
   follows,
+  onFollows,
   picked,
   onPick,
   onClearPicks,
 }: {
   follows: Follows;
+  onFollows: (next: Follows) => void;
   picked: string[];
   onPick: (path: string) => void;
   onClearPicks: () => void;
@@ -49,6 +59,27 @@ export function ClassicLeagueTree({
   // The one row in the tab order, by id. Starts on the root.
   const [here, setHere] = useState("root");
   const tree = useRef<HTMLUListElement>(null);
+  /** The favorite waiting on its second click, and the timer that lets go. */
+  const [arming, setArming] = useState<string | null>(null);
+  const armTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(armTimer.current), []);
+  const star = (path: string) => {
+    window.clearTimeout(armTimer.current);
+    if (follows.leagues.includes(path) && arming !== path) {
+      setArming(path);
+      armTimer.current = window.setTimeout(() => setArming(null), ARM_MS);
+      return;
+    }
+    setArming(null);
+    onFollows(toggleLeague(follows, path));
+  };
+  // Nothing followed and nothing picked is the whole board: the only time
+  // the root is what is shown.
+  const everything =
+    picked.length === 0 &&
+    follows.leagues.length === 0 &&
+    follows.teams.length === 0 &&
+    follows.conferences.length === 0;
 
   const toggle = (key: string) =>
     setOpen((was) => {
@@ -85,6 +116,8 @@ export function ClassicLeagueTree({
   };
 
   const onKey = (e: KeyboardEvent<HTMLUListElement>) => {
+    // A row's own button (its star) keeps its keys.
+    if ((e.target as HTMLElement).closest("button")) return;
     const el = (e.target as HTMLElement).closest<HTMLElement>('[role="treeitem"]');
     if (!el) return;
     const all = rows();
@@ -156,7 +189,7 @@ export function ClassicLeagueTree({
           <li
             role="treeitem"
             aria-expanded={rootOpen}
-            aria-selected={picked.length === 0}
+            aria-selected={everything}
             data-id="root"
             tabIndex={tab("root")}
           >
@@ -167,7 +200,7 @@ export function ClassicLeagueTree({
             >
               {box("root", rootOpen)}
               <i className={"cl-tv__fd" + (rootOpen ? " is-open" : "")} aria-hidden />
-              <span className={"cl-tv__lb" + (picked.length === 0 ? " is-sel" : "")}>Sports</span>
+              <span className={"cl-tv__lb" + (everything ? " is-sel" : "")}>Sports</span>
             </div>
             {rootOpen && (
               <ul role="group">
@@ -200,6 +233,8 @@ export function ClassicLeagueTree({
                           {s.leagues.map((l) => {
                             const lid = `l:${l.path}`;
                             const sel = picked.includes(l.path);
+                            const followed = follows.leagues.includes(l.path);
+                            const armed = arming === l.path;
                             return (
                               <li
                                 key={l.path}
@@ -215,6 +250,26 @@ export function ClassicLeagueTree({
                                 >
                                   <i className="cl-tv__fd" aria-hidden />
                                   <span className={"cl-tv__lb" + (sel ? " is-sel" : "")}>{l.label}</span>
+                                  <button
+                                    type="button"
+                                    className={"cl-tv__fav" + (followed ? " is-on" : "")}
+                                    aria-pressed={followed}
+                                    aria-label={
+                                      armed
+                                        ? `Click again to remove ${l.label} from favorites`
+                                        : followed
+                                          ? `Remove ${l.label} from favorites`
+                                          : `Add ${l.label} to favorites`
+                                    }
+                                    tabIndex={tab(lid)}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      star(l.path);
+                                    }}
+                                    onDoubleClick={(e) => e.stopPropagation()}
+                                  >
+                                    {armed ? "Remove" : followed ? "★" : "☆"}
+                                  </button>
                                 </div>
                               </li>
                             );

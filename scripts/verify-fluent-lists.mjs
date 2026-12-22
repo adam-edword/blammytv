@@ -140,7 +140,7 @@ async function open({ face, tab, follows, width = 1440 }) {
     const url = new URL(route.request().url());
     const path = url.pathname.match(/\/sports\/([^/]+\/[^/]+)\/scoreboard/)?.[1] ?? "";
     const dates = url.searchParams.get("dates") ?? "";
-    const reach = dates === "" || dates.includes("-");
+    const reach = dates === "" || dates.includes("-") || dates.length === 6;
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -435,7 +435,8 @@ async function sports(face) {
   );
   check(`${tag}: a final has no channel link, only its status`, (await fin.locator(".fl-link").count()) === 0 && (await fin.locator(".fl-game__status").innerText()) === "Final");
   const link = liveCard.locator(".fl-link");
-  check(`${tag}: "Live on N channels" is a link button`, /^Live on \d+ channels?$/.test(await link.innerText()), await link.innerText().catch(() => "none"));
+  // One channel reads as its own name, as Default's card does; several as a count.
+  check(`${tag}: "Live on ..." is a link button, named for the one channel carrying it`, (await link.innerText()) === "Live on Fake ESPN 4K", await link.innerText().catch(() => "none"));
 
   // Header buttons.
   const hb = await page.locator(".fl-head__actions .fl-btn").allInnerTexts();

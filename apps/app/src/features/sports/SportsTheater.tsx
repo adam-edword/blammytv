@@ -283,6 +283,10 @@ export function SportsTheater({
   const gameName = `${game.away.name} at ${game.home.name}`;
   const gameNameRef = useRef(gameName);
   gameNameRef.current = gameName;
+  /** The line the theater's bottom-center toast says (Live's, same look). */
+  const [notice, setNotice] = useState<string | null>(null);
+  const noticeTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
   const waiting = useRef<{ channel: string; at: number } | null>(null);
   const tune = useCallback((channel: Match, how: "auto" | "hand" | "failover") => {
     // The Channel, not the Tunable: the matcher's type carries no stream
@@ -305,14 +309,27 @@ export function SportsTheater({
       how,
     });
     waiting.current = { channel: channel.name, at: performance.now() };
+    // A feed that would not open says so. It used to say nothing at all: a
+    // portal that fails once (a blip, or a line limit) left the row looking
+    // pressed and the stage as it was. The row takes another click, since
+    // nothing here refuses a repeat.
+    const failed = () => {
+      if (gen !== want.current) return;
+      waiting.current = null;
+      setNotice("Couldn’t open this channel. Try again.");
+      window.clearTimeout(noticeTimer.current);
+      noticeTimer.current = window.setTimeout(() => setNotice(null), 5000);
+    };
     void resolveStreamUrl(real).then(
       (url) => {
         // Checked after the await, which is the only place it means
         // anything.
-        if (!url || gen !== want.current) return;
+        if (gen !== want.current) return;
+        if (!url) return failed();
+        setNotice(null);
         setTuned({ id: channel.id, name: channel.name, logo: channel.logo, url, userAgent: streamUserAgent(real.id) });
       },
-      () => undefined,
+      failed,
     );
   }, []);
 
@@ -875,6 +892,14 @@ export function SportsTheater({
           ready={videoReady}
         />
       )}
+
+      {notice &&
+        createPortal(
+          <div className="live-toast" role="status">
+            <span className="live-toast__msg">{notice}</span>
+          </div>,
+          document.body,
+        )}
 
       {/* The chrome, portaled OUT of .app-shell so the clip hole cannot cut
        * it. Always the theater frame: this panel has no mini player to

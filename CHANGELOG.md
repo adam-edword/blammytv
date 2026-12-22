@@ -2,6 +2,22 @@
 
 What's new in the BlammyTV desktop app, newest first.
 
+## 1.2.24: Sports fixes
+
+- **Sports shows every game on your day, wherever you are.** Outside US
+  Eastern time, evening and early morning games were going missing.
+- **A game that runs past midnight stays on the board** and finishes as
+  Final.
+- **Next games for your favorite teams are back.** ESPN stopped answering the
+  way the app asked.
+- **Darts results show again**, and a day that was still being typed in
+  updates when the rest arrives.
+- A golf tournament stays up on its last day once it's over.
+- **Classic: you can add a league to Favorites** with the star on its row.
+- Fluent game cards say "Usually found on" when the channel is a guess, as the
+  other themes do.
+- A Stalker channel that won't open from a game tells you.
+
 ## 1.2.23: Trakt and sync fixes
 
 - **Trakt shows all your history again.** Trakt now sends 100 titles at a

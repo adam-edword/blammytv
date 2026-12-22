@@ -60,8 +60,13 @@ export interface RawDartsEvent {
  * after its session began is the source being slow, not a match on now. */
 const SESSION_MS = 6 * 3600_000;
 
-/** `1 Luke Littler 3-0 Christian Kist (3-0, 3-1, 3-2)` or `5 A v B`. */
-const MATCH = /^(\d+)\s+(.+?)\s+(?:(\d+)\s*-\s*(\d+)|v|vs\.?)\s+(.+?)\s*(?:\(([^)]*)\))?\s*$/i;
+/**
+ * `1 Luke Littler 3-0 Christian Kist (3-0, 3-1, 3-2)`, `5 A v B`, or the
+ * same with no number in front: the session typed live on 2026-12-21 had
+ * none, and a line needing one read as a day with half its matches. A name
+ * starts with a non-digit, so a bare `3-0 v 2-1` still is not a match.
+ */
+const MATCH = /^(?:\d+\s+)?(\D.*?)\s+(?:(\d+)\s*-\s*(\d+)|v|vs\.?)\s+(\D.*?)\s*(?:\(([^)]*)\))?\s*$/i;
 /** `Afternoon Session (1230 GMT)`. */
 const SESSION = /\bSession\s*\((\d{2})(\d{2})\s*GMT\)/i;
 /** A bare `(1900 GMT)`, as the description gives it. */
@@ -71,7 +76,6 @@ const GMT = /\((\d{2})(\d{2})\s*GMT\)/i;
 const ROUND = /((?:Round|Last)\s+\w+|Quarter-?finals?|Semi-?finals?|Final)\s*x\s*\d+\s*$/i;
 
 interface Played {
-  n: number;
   a: string;
   b: string;
   /** Sets won each, absent when the match is not played. */
@@ -104,8 +108,9 @@ function minutes(h: string, m: string): number | undefined {
  * A session header sets the time for the lines under it; before any header
  * (or under one with no time) the description's own `(HHMM GMT)` is used.
  * `v` is not played. A `v` WITH set scores after it is a typo seen in the
- * wild (`Humphries v Bates (3-0 3-2 3-0)`) and is not played either: no
- * winner is invented from it.
+ * wild (`Humphries v Bates (3-0 3-2 3-0)`, `Cross v Pietreczko (3-2 3-2
+ * 3-1)`) and IS played: the brackets are the legs of each set, so the sets
+ * won come from them. Tied or with no set won, it is still not played.
  */
 function parseMatches(result: string, fallback: number | undefined): Played[] {
   const out: Played[] = [];
@@ -123,13 +128,19 @@ function parseMatches(result: string, fallback: number | undefined): Played[] {
     }
     const m = MATCH.exec(line);
     if (!m) continue;
-    const played = m[3] !== undefined;
+    const legs = legsOf(m[5]);
+    let score: [number, number] | undefined =
+      m[2] !== undefined ? [Number(m[2]), Number(m[3])] : undefined;
+    if (!score && legs) {
+      const a = legs.filter((l) => l[0] > l[1]).length;
+      const b = legs.filter((l) => l[1] > l[0]).length;
+      if (a !== b) score = [a, b];
+    }
     out.push({
-      n: Number(m[1]),
-      a: m[2].trim(),
-      b: m[5].trim(),
-      score: played ? [Number(m[3]), Number(m[4])] : undefined,
-      legs: played ? legsOf(m[6]) : undefined,
+      a: m[1].trim(),
+      b: m[4].trim(),
+      score,
+      legs: score ? legs : undefined,
       at,
     });
   }
@@ -275,6 +286,9 @@ function dayState(played: Played[], now: Date, day: Date): GameState {
 
 /** Today and later: asked again no sooner than this. */
 const REFRESH_MS = 5 * 60_000;
+/** A date's answer is final only if it came this long after the date ended:
+ * the results are typed by hand, often hours after the last match. */
+const SETTLED_MS = 36 * 3600_000;
 /** After a failure (a 429 included): not asked again for this long. */
 const RETRY_MS = 60_000;
 
@@ -300,18 +314,19 @@ function isoDay(date: Date): string {
  * drop it from polling until the date rolled. The rest of the board is
  * untouched either way (fetchBoard settles each league on its own). A
  * failure is remembered for a minute, so a poll inside it rejects from the
- * cache and a rate limit is not hammered. A date that is already over is asked once a session; today and
- * later at most every five minutes. `signal` only stops THIS caller waiting:
+ * cache and a rate limit is not hammered. A date is asked once a session only
+ * when the answer was fetched well after it ended (SETTLED_MS: results are
+ * typed late, and an answer from mid-session stays "In Session" for good);
+ * otherwise at most every five minutes. `signal` only stops THIS caller waiting:
  * the request is shared between callers, so one abort must not poison it.
  */
 export async function fetchDartsDay(date: Date, signal?: AbortSignal): Promise<Game[]> {
   const key = isoDay(date);
   const now = Date.now();
-  const midnight = new Date(now);
-  midnight.setHours(0, 0, 0, 0);
-  const past = date.getTime() < midnight.getTime();
+  // The date's own end (UK dates, so UTC is close enough against 36 hours).
+  const settledAt = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate() + 1) + SETTLED_MS;
   const hit = cache.get(key);
-  if (hit && (hit.ok && past ? true : now - hit.at < (hit.ok ? REFRESH_MS : RETRY_MS))) {
+  if (hit && (hit.ok && hit.at >= settledAt ? true : now - hit.at < (hit.ok ? REFRESH_MS : RETRY_MS))) {
     const games = await hit.games;
     return signal?.aborted ? [] : games;
   }

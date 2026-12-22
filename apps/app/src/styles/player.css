@@ -2618,13 +2618,3 @@
   content: "·";
   margin-right: 7px;
 }
-
-/* The board's way in. Its own classes, NOT sports__more/sports__morebtn:
- * those belong to "Show earlier days", and verify-sports-days locates that
- * button by class. A second element wearing them crashed the harness. */
-
-.sports__mv {
-  display: flex;
-  justify-content: flex-start;
-  margin: 0 0 10px;
-}

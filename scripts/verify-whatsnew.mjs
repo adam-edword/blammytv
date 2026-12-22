@@ -500,6 +500,30 @@ const onRowButton = (page) =>
   await ctx.close();
 }
 
+// ============================================================ 6b. Fluent's chrome is covered too
+// Fluent draws its own title bar and pane (.flc-title, .flc-pane) in place of
+// the header, so the shell had to be made inert there as well: Tab walked into
+// them, invisible, with Back, Search and the nav buttons live.
+{
+  const { ctx, page } = await open({ store: { ...SEEN_1_0, themePack: { v: 1, data: "fluent" } } });
+  await page.locator(".app-shell > .flc-title").waitFor({ state: "attached", timeout: 20_000 });
+  const inert = await page.evaluate(() =>
+    [".app-shell > .flc-title", ".app-shell > .flc-pane", ".app-shell > .app-main"].map((q) => document.querySelector(q)?.hasAttribute("inert")),
+  );
+  check("Fluent: the title bar, the pane and the app are all inert behind it", inert.every((v) => v === true), inert.join());
+  let escaped = 0;
+  for (let i = 0; i < 40; i++) {
+    await page.keyboard.press("Tab");
+    if (await page.evaluate(() => !!document.activeElement?.closest(".app-shell"))) escaped++;
+  }
+  check("Fluent: 40 Tabs never reach the title bar or the pane", escaped === 0, `${escaped} escaped`);
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await wnGone(page);
+  const after = await page.evaluate(() => [".app-shell > .flc-title", ".app-shell > .flc-pane"].map((q) => document.querySelector(q)?.hasAttribute("inert")));
+  check("Fluent: Continue gives them back", after.every((v) => v === false), after.join());
+  await ctx.close();
+}
+
 // ============================================================ 7. reduced motion, theme, a short window
 {
   const { ctx, page } = await open({ store: SEEN_1_0, played: false, reducedMotion: "reduce" });

@@ -273,10 +273,12 @@ check(
   (await page.locator('li[data-id="s:soccer"]').getAttribute("aria-expanded")) === "true" &&
     (await page.locator('li[data-id="s:soccer"] li[role="treeitem"]').count()) > 5,
 );
+// Two leagues are followed here, so the board is narrowed and the root is
+// not what it shows (the star checks below take it to nothing followed).
 check(
-  "the box only opens it: nothing is selected, the Sports root still is",
+  "the box only opens it: nothing is selected, and the root is not, with leagues followed",
   (await page.locator('li[data-id="s:soccer"]').getAttribute("aria-selected")) === "false" &&
-    (await page.locator('li[data-id="root"]').getAttribute("aria-selected")) === "true",
+    (await page.locator('li[data-id="root"]').getAttribute("aria-selected")) === "false",
 );
 await page.locator('li[data-id="s:soccer"] > .cl-tv__n > .cl-tv__bx').click();
 check("and closes again", (await page.locator('li[data-id="s:soccer"]').getAttribute("aria-expanded")) === "false");
@@ -373,9 +375,8 @@ check(
 await page.locator('li[data-id="root"] > .cl-tv__n .cl-tv__lb').click();
 await boardHas(ALL);
 check(
-  "the Sports label clears the filter: everything is back and the root is the selection",
+  "the Sports label clears the filter: everything is back and no sport is selected",
   (await games()) === games0 &&
-    (await page.locator('li[data-id="root"]').getAttribute("aria-selected")) === "true" &&
     (await page.locator('li[data-id="s:football"]').getAttribute("aria-selected")) === "false",
 );
 check(
@@ -424,6 +425,69 @@ check("the row the keyboard is on has a dotted rectangle", dotted === "dotted", 
 await page.keyboard.press("Enter");
 await boardHas(ALL);
 check("and Enter again lifts it", (await games()) === before);
+
+// ---------------------------------------------------------------- the stars
+// A league's row carries a star: Favorites, as Fluent's list has. Following is
+// what narrows the board when nothing is picked, so it is the way to take a
+// league on or off the board from Classic.
+const fav = (path) => page.locator(`li[data-id="l:${path}"] .cl-tv__fav`);
+const pressed = async (path) => (await fav(path).getAttribute("aria-pressed")) === "true";
+check(
+  "a league row has a star: filled for the leagues followed, not for the others",
+  (await pressed("football/nfl")) && (await pressed("basketball/nba")) && !(await pressed("football/college-football")),
+);
+check(
+  "followed leagues mean the Sports root is not the selection",
+  (await page.locator('li[data-id="root"]').getAttribute("aria-selected")) === "false",
+);
+check(
+  "only the row on the tab stop has its star in the tab order",
+  (await page.locator('.cl-tv__fav[tabindex="0"]').count()) <= 1 &&
+    (await page.locator('li[data-id="l:football/nfl"] .cl-tv__fav').getAttribute("tabindex")) === "-1",
+);
+await fav("football/nfl").click();
+check(
+  "removing a favorite takes a second click: the first only asks",
+  (await pressed("football/nfl")) && /^Click again to remove NFL from favorites$/.test((await fav("football/nfl").getAttribute("aria-label")) ?? "") && (await games()) === ALL,
+  await fav("football/nfl").getAttribute("aria-label"),
+);
+await fav("football/nfl").click();
+await boardHas(NBA_ONLY);
+check(
+  "the second click removes it: the NFL is off the board, the NBA's game stays",
+  !(await pressed("football/nfl")) && (await page.locator(".cl-game__name").allTextContents()).join() === "Heat,Knicks",
+);
+await fav("basketball/nba").click();
+await fav("basketball/nba").click();
+await boardHas(ALL);
+check(
+  "with nothing followed the whole board is back, and the Sports root is the selection",
+  !(await pressed("basketball/nba")) && (await page.locator('li[data-id="root"]').getAttribute("aria-selected")) === "true",
+);
+// By keyboard: Tab from a row goes to its star, Enter follows without picking.
+// Walk to the NFL row with the arrows (a roving tab stop only moves that way).
+await page.locator('li[role="treeitem"][tabindex="0"]').focus();
+await page.keyboard.press("Home");
+for (let i = 0; i < 80; i++) {
+  if ((await page.evaluate(() => document.activeElement?.dataset?.id)) === "l:football/nfl") break;
+  await page.keyboard.press("ArrowDown");
+}
+await page.keyboard.press("Tab");
+const onStar = await page.evaluate(() => {
+  const a = document.activeElement;
+  return a?.classList.contains("cl-tv__fav") ? a.closest("li")?.dataset.id : String(a?.className);
+});
+check("Tab from a league row lands on its star", onStar === "l:football/nfl", onStar);
+await page.keyboard.press("Enter");
+await boardHas(NFL_ONLY);
+check(
+  "Enter on the star follows the league and does not pick it",
+  (await pressed("football/nfl")) && (await page.locator('li[data-id="l:football/nfl"]').getAttribute("aria-selected")) === "false",
+);
+await page.keyboard.press("Enter");
+await page.keyboard.press("Enter");
+await boardHas(ALL);
+check("and two more Enters take it off again", !(await pressed("football/nfl")));
 
 // ---------------------------------------------------------------- opening
 await page.locator('.cl-game[data-game$="-n1"]').click();

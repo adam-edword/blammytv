@@ -13,6 +13,10 @@ import { useTooEarly } from "../../sports/useTooEarly";
  * Home, Multi-View and the theater share. A click opens what the other cards
  * open, and "Live on N channels" does the same: opening a game tunes its
  * best channel.
+ *
+ * The link says what `carriageText` says, as the other cards do: a guess from
+ * the league's map reads "Usually found on", and a channel found only in a
+ * hidden folder says so, rather than "Live on 1 channel" stated as fact.
  */
 function FluentGameCardImpl({
   game,
@@ -69,7 +73,7 @@ function FluentGameCardImpl({
         {game.state !== "final" &&
           (n > 0 ? (
             <button type="button" className="fl-link" disabled={early} onClick={() => onOpen(game)}>
-              {game.state === "live" ? "Live on" : "On"} {n} {n === 1 ? "channel" : "channels"}
+              {carriage}
             </button>
           ) : (
             <span className="fl-game__carry">

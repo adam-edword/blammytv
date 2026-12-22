@@ -140,7 +140,7 @@ export function WhatsNew({ boot, onClose }: { boot: boolean; onClose: () => void
   // The shell under the overlay is unreachable, as under onboarding: without
   // `inert`, Tab walks into the hidden header.
   useEffect(() => {
-    const els = document.querySelectorAll<HTMLElement>(".app-shell > .header, .app-shell > .app-main");
+    const els = document.querySelectorAll<HTMLElement>(".app-shell > .header, .app-shell > .flc-title, .app-shell > .flc-pane, .app-shell > .app-main");
     els.forEach((el) => el.setAttribute("inert", ""));
     return () => els.forEach((el) => el.removeAttribute("inert"));
   }, []);

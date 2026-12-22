@@ -71,7 +71,7 @@ const FIXTURE = {
  * pos 40 is 42s behind it. Those are the numbers dvr.ts folds, run here
  * through the real hook rather than asserted against it.
  */
-const stub = (pos, fixture = FIXTURE, win = null, reading = null) => `
+const stub = (pos, fixture = FIXTURE, win = null, reading = null, playlist = PLAYLIST) => `
   window.__tauriCalls = [];
   const t0 = performance.now();
   // A reload (mpv_go_live) brings a dead reader back, as a real one does.
@@ -89,7 +89,8 @@ const stub = (pos, fixture = FIXTURE, win = null, reading = null) => `
       // app's HTTP off plain fetch and onto the native command. Answer it
       // with the page's own fetch (fake-m3u serves CORS-open) so the
       // playlist really loads and the matcher has real channels.
-      if (cmd === "http_get") return fetch(args.url).then((r) => r.text());
+      // Headers go with it: a Stalker portal wants its token on every call.
+      if (cmd === "http_get") return fetch(args.url, args.headers ? { headers: args.headers } : undefined).then((r) => r.text());
       if (cmd === "mpv_go_live") stopAfter = Infinity;
       if (cmd === "mpv_status") {
         return Promise.resolve(JSON.stringify({
@@ -119,7 +120,7 @@ const stub = (pos, fixture = FIXTURE, win = null, reading = null) => `
   };
   window.__sportsFixture = ${JSON.stringify(fixture)};
   localStorage.setItem("btv:onboarded", "1"); localStorage.setItem("blammytv.whatsNewSeen", JSON.stringify({ v: 1, data: "999.0" }));
-  localStorage.setItem("blammytv.playlists", ${JSON.stringify(JSON.stringify(PLAYLIST))});
+  localStorage.setItem("blammytv.playlists", ${JSON.stringify(JSON.stringify(playlist))});
 `;
 
 const browser = await chromium.launch({
@@ -609,7 +610,7 @@ async function open(pos, fixture, win, reading) {
   const head = page.getByRole("button", { name: /^Channels/ });
   const state = () =>
     page.evaluate(() => ({
-      rows: [...document.querySelectorAll(".sportstheater__rail .sportsrail")].map((r) => ({
+      rows: [...document.querySelectorAll(".sportsrail")].map((r) => ({
         on: r.classList.contains("is-on"),
         name: r.querySelector(".sportsrail__name")?.textContent,
       })),
@@ -664,7 +665,7 @@ async function open(pos, fixture, win, reading) {
   const fold = page.locator(".sportstheater__guesshead");
   const rail = () =>
     page.evaluate(() => {
-      const items = [...document.querySelectorAll(".sportstheater__rail .sportsrail, .sportstheater__guesshead")];
+      const items = [...document.querySelectorAll(".sportsrail, .sportstheater__guesshead")];
       return items.map((r) => {
         if (r.classList.contains("sportstheater__guesshead")) return { fold: r.textContent };
         const name = r.querySelector(".sportsrail__name");
@@ -758,7 +759,7 @@ async function open(pos, fixture, win, reading) {
   const fold = page.locator(".sportstheater__guesshead");
   const names = () =>
     page.evaluate(() =>
-      [...document.querySelectorAll(".sportstheater__rail .sportsrail")].map((r) => [
+      [...document.querySelectorAll(".sportsrail")].map((r) => [
         r.querySelector(".sportsrail__name")?.textContent,
         r.querySelector(".sportsrail__odds")?.textContent ?? null,
       ]),
@@ -893,7 +894,7 @@ async function open(pos, fixture, win, reading) {
     // or with the empty line.
     await page.waitForFunction(
       () =>
-        document.querySelector(".sportstheater__rail .sportsrail") ||
+        document.querySelector(".sportsrail") ||
         (document.querySelector(".sportstheater__empty") &&
           !/Checking Your Channels/.test(document.querySelector(".sportstheater__empty").textContent)),
       undefined,
@@ -905,7 +906,7 @@ async function open(pos, fixture, win, reading) {
       .catch(() => {});
     await page.waitForTimeout(1_000);
     const seen = await page.evaluate(() => ({
-      rows: [...document.querySelectorAll(".sportstheater__rail .sportsrail .sportsrail__name")].map(
+      rows: [...document.querySelectorAll(".sportsrail .sportsrail__name")].map(
         (n) => n.textContent,
       ),
       empty: [...document.querySelectorAll(".sportstheater__empty")].map((n) => n.textContent),
@@ -946,6 +947,44 @@ async function open(pos, fixture, win, reading) {
     listed.rows.length === 1 && /ESPN/.test(listed.rows[0]) && listed.opened.length === 1 && listed.opened[0] === ESPN,
     JSON.stringify(listed),
   );
+}
+
+// ---- A Stalker link that fails once ------------------------------------
+// resolveStreamUrl exchanges a play_token for the channel, and a portal that
+// fails that once (a blip, a line limit) used to leave the theater silent: no
+// picture and no word. It says so now, and the same row takes another click.
+{
+  const STALKER = {
+    v: 1,
+    data: [{ kind: "stalker", id: "s1", name: "Test Portal", enabled: true, portal: "http://localhost:8083", mac: "00:1A:79:AA:BB:CC" }],
+  };
+  const game = { ...FIXTURE.game, id: "g-stalker", broadcasts: ["Fake Sports HD"] };
+  const ctx = await browser.newContext({ viewport: { width: 1600, height: 900 } });
+  const page = await ctx.newPage();
+  await page.addInitScript(stub(82, { game, others: [] }, null, null, STALKER));
+  // The portal's create_link fails until told otherwise; everything else is
+  // the fake portal's own answer.
+  let links = 0;
+  let portalUp = false;
+  await page.route(/localhost:8083\/.*create_link/, (route) => {
+    links++;
+    if (portalUp) return route.fallback();
+    return route.fulfill({ status: 500, headers: { "access-control-allow-origin": "*" }, body: "down" });
+  });
+  await page.goto(URL, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector(".sportsrail", { timeout: 30_000 });
+  await page.waitForFunction(() => document.querySelector(".live-toast"), undefined, { timeout: 15_000 }).catch(() => {});
+  const toast = await page.locator(".live-toast").innerText().catch(() => "");
+  const opened = () => page.evaluate(() => window.__tauriCalls.filter((c) => c[0] === "inv_open").length);
+  check("a feed whose link fails says so, in the toast", /Couldn.t open this channel/.test(toast), toast);
+  check("and nothing was opened", (await opened()) === 0);
+  const before = links;
+  portalUp = true;
+  await page.locator(".sportsrail").first().click();
+  await page.waitForFunction(() => window.__tauriCalls.some((c) => c[0] === "inv_open"), undefined, { timeout: 15_000 }).catch(() => {});
+  check("the same row, tried again, asks the portal again and plays", links > before && (await opened()) === 1, `links ${before} -> ${links}, opened ${await opened()}`);
+  check("and the toast goes with it", (await page.locator(".live-toast").count()) === 0);
+  await ctx.close();
 }
 
 await browser.close();

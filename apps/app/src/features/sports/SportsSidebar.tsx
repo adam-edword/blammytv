@@ -252,6 +252,7 @@ export function SportsSidebar({
       {!collapsed && mode === "leagues" && classic && (
         <ClassicLeagueTree
           follows={follows}
+          onFollows={onFollows}
           picked={picked}
           onPick={onPick}
           onClearPicks={onClearPicks}
