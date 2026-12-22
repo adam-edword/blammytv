@@ -1124,6 +1124,7 @@ const traktCalls = (page) => page.evaluate(() => window.__calls.filter((c) => c[
   check("  Saved asks which list, and offers the ones not on Home: the Trakt Watchlist", JSON.stringify(subs) === JSON.stringify(["Trakt Watchlist"]), JSON.stringify(subs));
   // The sub-menu draws whole: inside the parent menu, its blur and scroll box
   // cut it off at the edge (1.0.38, Adam's screenshot).
+  await page.getByRole("menu").last().evaluate((m) => Promise.all(m.getAnimations({ subtree: true }).map((x) => x.finished.catch(() => {}))));
   const shown = await page.getByRole("menuitem", { name: "Trakt Watchlist", exact: true }).evaluate((el) => {
     const r = el.getBoundingClientRect();
     const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -1209,7 +1210,8 @@ const TRAKT_LAYOUT = [...FRONT, traktRow("trending_movies"), traktRow("trending_
   const left = await page.getByRole("menu").getByRole("menuitem").allInnerTexts();
   check("  and it is no longer offered", JSON.stringify(left) === JSON.stringify(["On Now", "Recent Channels", "Recordings", "Today’s Games", "Trending Movies", "Trending Shows", "Popular Movies"]), JSON.stringify(left));
   await page.keyboard.press("Escape");
-  await page.waitForTimeout(250);
+  // While the menu fades out the rest is aria-hidden, and a slow machine takes longer than a fixed wait.
+  await page.getByRole("menu").first().waitFor({ state: "detached", timeout: 5000 }).catch(() => {});
   check("  the x takes it off again", (await page.getByRole("button", { name: "Remove Popular Shows", exact: true }).count()) === 1);
   await page.getByRole("button", { name: "Remove Popular Shows", exact: true }).click();
   await page.waitForTimeout(400);
