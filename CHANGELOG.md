@@ -2,6 +2,23 @@
 
 What's new in the BlammyTV desktop app, newest first.
 
+## 1.2.25: Stream, Discover and Go To fixes
+
+- **A title with no name no longer blanks the app.** One bad entry from an
+  addon could do it on every launch.
+- **Rows stay when an addon has a bad minute.** A row that fails to load keeps
+  its last titles, and the app asks again a minute later instead of thirty.
+- **Discover stops hammering a source that's down.** It waits five seconds and
+  asks again when you scroll.
+- **A search that fails says so** instead of "no results", and isn't
+  remembered.
+- **Go To opens saved Jellyfin and playlist titles** from the right place.
+- **Finishing something in the pop-out marks it watched.**
+- Two addon catalogs with the same name inside (one for movies, one for
+  shows) are two rows on Home.
+- Going back from a film you started playing returns to where you were on the
+  page.
+
 ## 1.2.24: Sports fixes
 
 - **Sports shows every game on your day, wherever you are.** Outside US

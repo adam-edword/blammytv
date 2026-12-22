@@ -1,6 +1,6 @@
 import { scrubbedMessage } from "../../lib/errors";
 import { aioCatalog, aioManifest, aioMeta, aioStreams } from "../../data/aio";
-import { fetchMeta, isSeriesType, type CatalogDef } from "../../data/stremio";
+import { fetchMeta, isSeriesType, type CatalogDef, type MetaPreview } from "../../data/stremio";
 import { loadAioConn, type AioConn } from "../aiojf/conn";
 import { jfVodKey, resolveJfItem, resolveJfList } from "../jellyfin/vod";
 import { loadHeroSources } from "../settings/aiostreams";
@@ -33,6 +33,8 @@ const DEFAULT_SOURCE_ROWS = 3; // rows the default hero mix draws from
  * a fresh launch paints the last catalog instantly (stale-while-revalidate:
  * peekVod serves any age for display; loadVod refetches past the TTL). */
 const CACHE_TTL_MS = 30 * 60_000;
+/** How long a build with a catalog missing (or an empty hero) is kept. */
+const PARTIAL_TTL_MS = 60_000;
 let cache: { key: string; at: number; data: VodData } | null = null;
 let inflight: { key: string; promise: Promise<VodData> } | null = null;
 
@@ -56,8 +58,10 @@ const aioKey = () => JSON.stringify([loadAioConn()?.key ?? "", loadHeroSources()
 const DISK_KEY = "vodCache";
 /** 2 since v0.9.123: a version-1 mirror could hold a hero of bare catalog
  * previews (saved before their full meta landed), and that is exactly
- * what must never be shown again. */
-const DISK_VERSION = 2;
+ * what must never be shown again. 3 since 1.2.25: a mirror could hold a
+ * nameless title from a manifest's catalog, which blanked the app on every
+ * launch. */
+const DISK_VERSION = 3;
 interface DiskVod {
   key: string;
   at: number;
@@ -112,21 +116,25 @@ export function peekVod(): VodData | null {
 
 export async function loadVod(force = false): Promise<VodData> {
   const key = aioKey();
+  // The last copy of any age, memory or disk, for a catalog that fails now.
+  const last = cache && cache.key === key ? cache.data : (diskLoad(key)?.data ?? null);
   if (!force && cache && cache.key === key) {
     if (Date.now() - cache.at < CACHE_TTL_MS) return cache.data;
     cache = null;
   }
   if (!force && inflight && inflight.key === key) return inflight.promise;
 
-  const record = { key, promise: doLoad() };
+  const record = { key, promise: doLoad(last) };
   inflight = record;
   try {
     const data = await record.promise;
     // Only successful, non-empty builds are worth pinning for the TTL —
     // and only if the config hasn't moved on while this one was in flight
     // (a late finisher must not clobber a newer build's cache/mirror).
+    // A partial build is pinned too, but stamped to expire in PARTIAL_TTL_MS,
+    // so the next open after that asks again instead of waiting out 30 minutes.
     if (!data.error && data.items.size > 0 && aioKey() === key) {
-      const at = Date.now();
+      const at = Date.now() - (data.partial ? CACHE_TTL_MS - PARTIAL_TTL_MS : 0);
       cache = { key, at, data };
       diskSave(key, at, data);
     }
@@ -136,13 +144,13 @@ export async function loadVod(force = false): Promise<VodData> {
   }
 }
 
-async function doLoad(): Promise<VodData> {
+async function doLoad(last: VodData | null): Promise<VodData> {
   const conn = loadAioConn();
   if (!conn) {
     return { items: new Map(), rows: [], featured: [] };
   }
   try {
-    return await buildVod(conn, loadHeroSources(), loadRowCap());
+    return await buildVod(conn, loadHeroSources(), loadRowCap(), last);
   } catch (err) {
     console.error(`[stream] catalog failed: ${msg(err)}`);
     return { items: new Map(), rows: [], featured: [], error: msg(err) };
@@ -154,21 +162,25 @@ async function buildVod(
   conn: AioConn,
   heroSources: string[] = [],
   rowCap = 40,
+  last: VodData | null = null,
 ): Promise<VodData> {
   const manifest = await aioManifest(conn);
   const browseable = manifest.catalogs.filter(isBrowseable);
 
+  // `aio:${id}` as it has always been, so saved Home layouts keep working. A
+  // catalog id used a second time (a movie and a series catalog both "top")
+  // is `aio:${type}/${id}`, or the two rows would be one to Home.
+  const usedIds = new Set<string>();
   const fetched = await Promise.all(
     browseable.map(async (cat) => {
+      const rowId = usedIds.has(cat.id) ? `aio:${cat.type}/${cat.id}` : `aio:${cat.id}`;
+      usedIds.add(cat.id);
       try {
         const { metas = [] } = await aioCatalog(conn, cat.type, cat.id, undefined, rowCap);
-        return {
-          cat,
-          items: metas.slice(0, rowCap).map(metaPreviewToVod),
-        };
+        return { cat, rowId, failed: false, items: previews(metas, rowCap) };
       } catch (err) {
         console.error(`[stream] catalog "${label(cat)}" failed: ${msg(err)}`);
-        return { cat, items: [] as VodItem[] };
+        return { cat, rowId, failed: true, items: [] as VodItem[] };
       }
     }),
   );
@@ -178,16 +190,26 @@ async function buildVod(
   // Row fetches double as hero pools (both key forms) — buildFeatured must
   // never re-fetch a catalog this wave already has.
   const rowPools = new Map<string, string[]>();
-  for (const { cat, items: rowItems } of fetched) {
+  let partial = false;
+  for (const { cat, rowId, failed, items: fetchedItems } of fetched) {
+    let rowItems = fetchedItems;
+    if (failed) {
+      partial = true;
+      // The row from the last copy stays, in its place in the order.
+      const old = last?.rows.find((r) => r.id === rowId);
+      rowItems = (old?.itemIds ?? []).flatMap((id) => last!.items.get(id) ?? []);
+    }
     if (rowItems.length === 0) continue;
     const itemIds: string[] = [];
     for (const item of rowItems) {
-      items.set(item.id, item);
+      // An old copy never replaces what another catalog sent just now.
+      if (!failed || !items.has(item.id)) items.set(item.id, item);
       itemIds.push(item.id);
     }
-    rows.push({ id: `aio:${cat.id}`, title: label(cat), layout: "poster", itemIds });
+    rows.push({ id: rowId, title: label(cat), layout: "poster", itemIds });
     rowPools.set(`${cat.type}/${cat.id}`, itemIds);
-    rowPools.set(cat.id, itemIds);
+    // The bare id stays with the first catalog that has it.
+    if (!rowPools.has(cat.id)) rowPools.set(cat.id, itemIds);
   }
 
   // Only the saved keys this manifest still has. Appearance prunes the saved
@@ -206,7 +228,12 @@ async function buildVod(
     rowCap,
   );
   const featured = await enrichFeatured(conn, picks, items);
-  return { items, rows, featured };
+  const built: VodData = { items, rows, featured };
+  // Picks were drawn and none came back in time: short-lived, and the last
+  // copy's hero stands in for the empty one.
+  if (picks.length > 0 && featured.length === 0) partial = true;
+  if (!partial) return built;
+  return { ...(featured.length === 0 ? keepHero(last, built) : built), partial: true };
 }
 
 /**
@@ -241,7 +268,8 @@ async function enrichFeatured(
             // Under the catalog's id, whatever the meta calls itself: the
             // rows, the streams and the disk mirror are keyed by it, and a
             // meta answering under another id fell out of the mirror.
-            if (full?.backdrop) ready.set(id, { ...full, id });
+            // A nameless meta can't draw a hero card (Card reads the title).
+            if (full?.backdrop && full.title) ready.set(id, { ...full, id });
           },
           (err) => console.warn(`[stream] hero enrich failed: ${msg(err)}`),
         )
@@ -375,6 +403,15 @@ export async function resolveVodList(
   return { sources: mapStreams(streams), notices: noticesOf(streams) };
 }
 
+/** Catalog entries that can be drawn: a card reads its title and keys on its
+ * id, and an addon's `name` can be missing or null. Discover drops the same. */
+function previews(metas: MetaPreview[], cap: number): VodItem[] {
+  return metas
+    .filter((m) => m?.id && m?.name)
+    .slice(0, cap)
+    .map(metaPreviewToVod);
+}
+
 /** Browseable = becomes a homepage row: no required extra (search etc.). */
 function isBrowseable(cat: CatalogDef): boolean {
   return (cat.extra ?? []).every((e) => !e.isRequired);
@@ -422,8 +459,7 @@ async function buildFeatured(
           needsGenre(def) ? "genre=None" : undefined,
           rowCap,
         );
-        return metas.slice(0, rowCap).map((m) => {
-          const item = metaPreviewToVod(m);
+        return previews(metas, rowCap).map((item) => {
           if (!items.has(item.id)) items.set(item.id, item);
           return item.id;
         });

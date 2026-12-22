@@ -36,15 +36,23 @@ export function useViewStack<V>(initial: V | (() => V)) {
   /** Scroll position to apply after the next committed view change. */
   const want = useRef<number | null>(null);
 
+  /** The offset capture() took, for restore() to put back. */
+  const held = useRef<number | null>(null);
+
   /** Where we are right now, scroll included. Refs only, so its identity
-   * never changes and the navigators below stay stable. */
-  const here = useCallback(
-    (): Entry<V> => ({
-      view: viewRef.current,
-      scroll: scrollRef.current?.scrollTop ?? 0,
-    }),
-    [],
-  );
+   * never changes and the navigators below stay stable. With the page
+   * unmounted (a resolving screen standing in for it) the held offset is
+   * where we are, and it is spent here: Back then returns to it. */
+  const here = useCallback((): Entry<V> => {
+    const el = scrollRef.current;
+    let scroll = 0;
+    if (el) scroll = el.scrollTop;
+    else if (held.current != null) {
+      scroll = held.current;
+      held.current = null;
+    }
+    return { view: viewRef.current, scroll };
+  }, []);
 
   const navigate = useCallback(
     (next: V) => {
@@ -86,7 +94,6 @@ export function useViewStack<V>(initial: V | (() => V)) {
    * container that comes back is a fresh element starting at the top.
    * capture() must run BEFORE that commit, so it is called from the action
    * itself rather than an effect. */
-  const held = useRef<number | null>(null);
   const [restoreTick, setRestoreTick] = useState(0);
   const capture = useCallback(() => {
     // Only while the page is actually on screen. Playback calls this again

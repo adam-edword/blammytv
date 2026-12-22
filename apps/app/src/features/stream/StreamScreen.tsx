@@ -1750,12 +1750,24 @@ export function StreamScreen({
     if (!playing?.popped || !isTauri()) return;
     popPosRef.current = 0;
     const itemId = playing.item.id;
+    const episodeId = playing.episodeId;
+    const film = playing.item.kind === "movie";
     const id = window.setInterval(() => {
       tauriPopoutPos()
         .then((p) => {
           if (p > 0) {
             popPosRef.current = p;
-            setWatching(updateWatchingProgress(itemId, p));
+            const list = updateWatchingProgress(itemId, p);
+            setWatching(list);
+            // The 90% rule of the in-app tick, so finishing in the pop-out
+            // and closing it still ticks the episode (or tells MAL of a film).
+            // The window reports no duration: the entry's, from the in-app
+            // ticks before the pop, and only for this same episode.
+            const e = list.find((x) => x.id === itemId);
+            if (e?.episodeId === episodeId && isFinished({ posSec: p, durSec: e?.durSec })) {
+              if (episodeId) markWatched(itemId, episodeId);
+              else if (film) filmWatched(itemId);
+            }
           }
         })
         .catch(() => {});

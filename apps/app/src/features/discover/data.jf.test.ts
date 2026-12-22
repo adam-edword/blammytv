@@ -228,6 +228,47 @@ describe("pages and search", () => {
   });
 });
 
+describe("a search that could not reach its sources", () => {
+  const cfg = async (): Promise<DiscoverConfig> => {
+    m.aioConn = { key: "aio", kind: "manifest" };
+    m.jfConn = JF.conn;
+    return loadDiscover();
+  };
+  const down = () => {
+    m.aioCatalog.mockRejectedValue(new Error("offline"));
+    m.cinemeta.mockRejectedValue(new Error("offline"));
+    m.searchJf.mockRejectedValue(new Error("offline"));
+  };
+
+  it("rejects when every ask failed, instead of answering with no results", async () => {
+    const c = await cfg();
+    down();
+    await expect(searchDiscover(c, "all", "film")).rejects.toThrow();
+  });
+
+  it("does not remember a failure: the same words asked again go out again", async () => {
+    const c = await cfg();
+    down();
+    await expect(searchDiscover(c, "all", "film")).rejects.toThrow();
+    m.aioCatalog.mockResolvedValue({ metas: [{ id: "tt1", type: "movie", name: "Film One" }] });
+    m.cinemeta.mockResolvedValue({ metas: [] });
+    m.searchJf.mockResolvedValue([]);
+    const out = await searchDiscover(c, "all", "film");
+    expect(out.map((i) => i.id)).toContain("tt1");
+  });
+
+  it("shows what came when only some asks failed, and does not keep it", async () => {
+    const c = await cfg();
+    m.aioCatalog.mockRejectedValue(new Error("down"));
+    m.cinemeta.mockResolvedValue({ metas: [{ id: "tt2", type: "movie", name: "Film Two" }] });
+    const out = await searchDiscover(c, "all", "film");
+    expect(out.map((i) => i.id)).toContain("tt2");
+    m.cinemeta.mockClear();
+    await searchDiscover(c, "all", "film");
+    expect(m.cinemeta).toHaveBeenCalled(); // not served from the 60s memory
+  });
+});
+
 describe("itemKey", () => {
   it("tells the same id from two sources apart", () => {
     expect(itemKey(film("tt1"))).not.toBe(itemKey(jf("tt1")));
@@ -254,6 +295,24 @@ describe("seedFromStream with Jellyfin rows", () => {
     const seed = seedFromStream(c, "all");
     expect(seed?.cursors).toEqual({ "movie:top": 2, [`movie:${LIB_MOVIES}`]: 2 });
     expect(seed?.items.map((i) => i.id).sort()).toEqual(["jf:cc", "tt1", "tt2", "tt9"].sort());
+  });
+
+  it("reads a second use of one catalog id (`aio:<type>/<id>`) as that type's catalog", async () => {
+    m.aioConn = { key: "aio", kind: "manifest" };
+    m.manifest.mockResolvedValue({
+      catalogs: [
+        { type: "movie", id: "top" },
+        { type: "series", id: "top" },
+      ],
+    });
+    const c = await loadDiscover();
+    m.peekVod.mockReturnValue(
+      data([
+        { id: "aio:top", items: [film("tt1")] },
+        { id: "aio:series/top", items: [film("tt9", { kind: "series" })] },
+      ]),
+    );
+    expect(seedFromStream(c, "all")?.cursors).toEqual({ "movie:top": 1, "series:top": 1 });
   });
 
   it("keeps a title in both sources as two cards", async () => {

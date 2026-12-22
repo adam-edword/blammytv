@@ -344,6 +344,45 @@ const back = (page) => page.getByRole("button", { name: "Back", exact: true }).f
   await ctx.close();
 }
 
+// ------------------------------- a saved Jellyfin title opens against its own server
+{
+  // The entry carries `from`, and the palette used to rebuild it without it, so
+  // Enter asked the addon for a Jellyfin id. The twin below, saved from the
+  // addon, does ask the addon: it proves the request capture sees the asks.
+  const entry = (id, title, from) => ({ id, ...(from ? { from } : {}), title, kind: "movie", at: 1 });
+  const lists = { v: 1, data: [{ id: "l1", name: "Saved", at: 1, entries: [entry("jf:abc123", "Zebra Mango", "jf"), entry("tt7777771", "Zebra Papaya")] }] };
+  const { ctx, page } = await open({ store: { ...SEEDED, lists } });
+  const asks = [];
+  page.on("request", (r) => { if (r.url().includes("localhost:8084") && /abc123|tt7777771/.test(r.url())) asks.push(r.url()); });
+  await goTo(page, "home");
+  await ask(page, "zebra mango");
+  await page.waitForSelector(".palette .mvpick__row[data-kind='title']", { timeout: 8000 });
+  check("a saved Jellyfin title is listed in the palette", (await groups(page)).some((g) => g.name === "Films and Series" && g.rows.some((r) => r.label === "Zebra Mango")));
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(1500);
+  check("  and opening it never asks the addon for its Jellyfin id", asks.filter((u) => /abc123/.test(u)).length === 0, JSON.stringify(asks));
+  await ask(page, "zebra papaya");
+  await page.waitForTimeout(500);
+  await page.locator(".palette .mvpick__row[data-kind='title']", { hasText: "Zebra Papaya" }).first().click().catch(() => {});
+  await page.waitForTimeout(1500);
+  check("  while one saved from the addon is asked of the addon", asks.some((u) => /tt7777771/.test(u)), JSON.stringify(asks));
+  await ctx.close();
+}
+
+// ------------------------------- every ask failing says so
+{
+  const { ctx, page } = await open();
+  await ctx.route(/localhost:8084\/catalog\/.*search=/, (r) => r.fulfill({ status: 500, body: "" }));
+  await ctx.route(/v3-cinemeta\.strem\.io/, (r) => r.abort());
+  await goTo(page, "home");
+  await ask(page, "zzqy nothing");
+  await page.waitForTimeout(1500);
+  const row = await page.evaluate(() => [...document.querySelectorAll(".palette .mvpick__row[data-kind='busy']")].map((r) => r.textContent));
+  check("when every ask fails the palette says it couldn’t search, not that nothing matches",
+    row.some((t) => /Couldn’t search your sources/.test(t)) && (await note(page)) === 0, JSON.stringify({ row, note: await note(page) }));
+  await ctx.close();
+}
+
 check("no page errors", errors.length === 0, errors.join(" | "));
 await browser.close();
 console.log(fail ? `${fail} FAILED` : "ALL PASSED");

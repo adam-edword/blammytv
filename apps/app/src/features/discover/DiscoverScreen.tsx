@@ -97,6 +97,10 @@ import { FluentDiscoverBar } from "../fluent/stream/FluentDiscoverBar";
 
 import type { TypeFilter } from "./typeFilter";
 
+/** After a round that heard nothing, the grid waits this long before it
+ * asks again on a scroll. */
+const RETRY_MS = 5000;
+
 /** What Discover is showing: the type pill and the selected genre. Search
  * is deliberately NOT in here — it changes per keystroke, and a history
  * entry per character is not a page. */
@@ -394,6 +398,12 @@ export function DiscoverScreen({ home }: { home?: number } = {}) {
   // the grid loads after them.
   const appearRef = useRef<Appearances>(new Map(session?.appear ?? []));
   const busyRef = useRef(false);
+  // When a round last heard nothing from anywhere (0 = it did). Failing sets
+  // the phase back to idle, which re-arms the observer, and the sentinel is
+  // still in view: without this it asked again at once, for as long as the tab
+  // was open. The observer waits RETRY_MS, and a scroll wakes it after that.
+  const failedAtRef = useRef(0);
+  const nearRef = useRef(false);
   const reqIdRef = useRef(0);
   // A genre's pool is still loading: the cursors and seen keys are ahead of
   // anything on screen, so a snapshot taken now would restore a page with no
@@ -410,6 +420,7 @@ export function DiscoverScreen({ home }: { home?: number } = {}) {
       busyRef.current = true;
       const reqId = reset ? ++reqIdRef.current : reqIdRef.current;
       if (reset) {
+        failedAtRef.current = 0;
         logGridReset(genre);
         cursors.current = {};
         doneRef.current = {};
@@ -516,6 +527,7 @@ export function DiscoverScreen({ home }: { home?: number } = {}) {
           setItems(shown);
           setRows(made.length > 0 ? made : null);
           setGridFailed(!heard);
+          if (!heard) failedAtRef.current = Date.now();
           setPhase(finished ? "done" : "idle");
           return;
         }
@@ -526,6 +538,7 @@ export function DiscoverScreen({ home }: { home?: number } = {}) {
           setPhase("done");
           return;
         }
+        failedAtRef.current = got.pages.every(({ page }) => page === null) ? Date.now() : 0;
         // A genre's later batches rank on their own and are appended, so a
         // card already on screen never moves.
         const merged = genre
@@ -611,15 +624,28 @@ export function DiscoverScreen({ home }: { home?: number } = {}) {
   useEffect(() => {
     const el = sentinelRef.current;
     if (!el) return;
+    const more = () => {
+      if (!busyRef.current && Date.now() - failedAtRef.current >= RETRY_MS) void loadMore(false);
+    };
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting) && !busyRef.current)
-          void loadMore(false);
+        nearRef.current = entries[entries.length - 1].isIntersecting;
+        if (nearRef.current) more();
       },
       { rootMargin: "600px" },
     );
     io.observe(el);
-    return () => io.disconnect();
+    // The marker is still in view after a failure, so the observer has
+    // nothing new to say: the next scroll after RETRY_MS asks again.
+    const scroller = scrollRef.current;
+    const onScroll = () => {
+      if (failedAtRef.current && nearRef.current) more();
+    };
+    scroller?.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      io.disconnect();
+      scroller?.removeEventListener("scroll", onScroll);
+    };
     // `searching` unmounts/remounts the sentinel with the browse branch —
     // without it in the deps the observer kept watching a detached node
     // and infinite scroll died after any search round-trip.

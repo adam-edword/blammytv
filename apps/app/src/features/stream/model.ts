@@ -107,4 +107,7 @@ export interface VodData {
   /** Set when the catalog build failed wholesale (bad manifest URL, addon
    * down) — the tab renders a retry card instead of rows. */
   error?: string;
+  /** A catalog failed, or the hero came back empty: this build is kept for
+   * a minute rather than 30, so the next open asks again. */
+  partial?: true;
 }

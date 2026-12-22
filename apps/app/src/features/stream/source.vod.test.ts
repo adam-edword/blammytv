@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VodData, VodItem } from "./model";
 
 // The Stream tab's build pipeline against an in-mock Stremio addon: rows
@@ -258,6 +258,167 @@ describe("stream source", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("drops catalog entries with no name or id, and keeps a nameless meta out of the hero", async () => {
+    // One title with no name blanked the app (Card reads title.slice), and
+    // the build was already in the disk mirror, so a relaunch blanked too.
+    const addon = httpGetJson.getMockImplementation()!;
+    httpGetJson.mockImplementation((rawUrl: unknown) => {
+      const url = String(rawUrl);
+      if (url.includes("/catalog/movie/top-movies.json"))
+        return Promise.resolve({
+          metas: [
+            { id: "tt1", type: "movie", name: "Movie One" },
+            { id: "tt7", type: "movie", name: null },
+            { id: "tt8", type: "movie" },
+            { type: "movie", name: "No Id" },
+          ],
+        });
+      if (url.includes("/meta/movie/tt1.json"))
+        return Promise.resolve({ meta: { id: "tt1", type: "movie", name: null, background: "http://h/bg.png" } });
+      return addon(rawUrl);
+    });
+    const { loadVod } = await import("./source");
+    const data = await loadVod();
+    expect(data.rows[0].itemIds).toEqual(["tt1"]);
+    expect(data.featured).not.toContain("tt1");
+    for (const i of data.items.values()) expect(typeof i.title).toBe("string");
+  });
+
+  it("ignores a version-2 mirror, which could hold a nameless title", async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    try {
+      const { configKey, peekVod } = await import("./source");
+      store.set(
+        "blammytv.vodCache",
+        JSON.stringify({ v: 2, data: { key: configKey(), at: Date.now(), items: [{ id: "tt1" }], rows: [], featured: [] } }),
+      );
+      expect(peekVod()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps both rows when a movie and a series catalog share an id, the first as it was", async () => {
+    const addon = httpGetJson.getMockImplementation()!;
+    httpGetJson.mockImplementation((rawUrl: unknown) => {
+      const url = String(rawUrl);
+      if (url.endsWith("/manifest.json") && url.includes("aio.example"))
+        return Promise.resolve({
+          ...MANIFEST,
+          catalogs: [
+            { type: "movie", id: "top", name: "Popular" },
+            { type: "series", id: "top", name: "Popular" },
+          ],
+        });
+      if (url.includes("/catalog/movie/top.json"))
+        return Promise.resolve({ metas: [{ id: "tt1", type: "movie", name: "Movie One" }] });
+      if (url.includes("/catalog/series/top.json"))
+        return Promise.resolve({ metas: [{ id: "tt9", type: "series", name: "Show" }] });
+      return addon(rawUrl);
+    });
+    const { loadVod } = await import("./source");
+    const data = await loadVod();
+    expect(data.rows.map((r) => r.id)).toEqual(["aio:top", "aio:series/top"]);
+    expect(data.rows.map((r) => r.itemIds)).toEqual([["tt1"], ["tt9"]]);
+  });
+
+  describe("a catalog that fails", () => {
+    const store = new Map<string, string>();
+    const failSeries = () => {
+      const addon = httpGetJson.getMockImplementation()!;
+      httpGetJson.mockImplementation((rawUrl: unknown) =>
+        String(rawUrl).includes("/catalog/series/top-series.json")
+          ? Promise.reject(new Error("boom"))
+          : addon(rawUrl),
+      );
+    };
+    beforeEach(() => {
+      // The shared manifest has a catalog that always fails; here every
+      // failure is the test's own, so a complete build can be told apart.
+      const addon = httpGetJson.getMockImplementation()!;
+      httpGetJson.mockImplementation((rawUrl: unknown) =>
+        String(rawUrl).endsWith("/manifest.json") && String(rawUrl).includes("aio.example")
+          ? Promise.resolve({ ...MANIFEST, catalogs: MANIFEST.catalogs.filter((c) => c.id !== "broken") })
+          : addon(rawUrl),
+      );
+      store.clear();
+      vi.stubGlobal("localStorage", {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => void store.set(k, v),
+        removeItem: (k: string) => void store.delete(k),
+      });
+      vi.useFakeTimers({ toFake: ["Date"] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    it("keeps its row from the last copy, in its place", async () => {
+      const { loadVod } = await import("./source");
+      await loadVod();
+      failSeries();
+      const data = await loadVod(true);
+      expect(data.rows.map((r) => r.title)).toEqual(["Top Movies", "Top Series"]);
+      expect(data.rows[1].itemIds).toEqual(["tt9"]);
+      expect(data.items.get("tt9")?.title).toBeTruthy();
+    });
+
+    it("is kept for a minute, in memory and on disk, not 30", async () => {
+      const first = await import("./source");
+      await first.loadVod();
+      failSeries();
+      await first.loadVod(true);
+      const calls = () => httpGetJson.mock.calls.length;
+      let n = calls();
+      vi.setSystemTime(Date.now() + 30_000);
+      await first.loadVod();
+      expect(calls()).toBe(n); // still the kept build
+      vi.setSystemTime(Date.now() + 40_000);
+      await first.loadVod();
+      expect(calls()).toBeGreaterThan(n); // a minute on: asked again
+      // The disk copy carries the short stamp too: a relaunch refreshes.
+      await first.loadVod(true);
+      vi.resetModules();
+      const second = await import("./source");
+      expect(second.peekVod()?.rows).toHaveLength(2);
+      n = calls();
+      vi.setSystemTime(Date.now() + 61_000);
+      await second.loadVod();
+      expect(calls()).toBeGreaterThan(n);
+    });
+
+    it("leaves a complete build pinned for the full 30 minutes", async () => {
+      const { loadVod } = await import("./source");
+      await loadVod();
+      const n = httpGetJson.mock.calls.length;
+      vi.setSystemTime(Date.now() + 20 * 60_000);
+      await loadVod();
+      expect(httpGetJson.mock.calls.length).toBe(n);
+    });
+
+    it("keeps the last hero when no pick's meta came back", async () => {
+      const { loadVod } = await import("./source");
+      const first = await loadVod();
+      expect(first.featured.length).toBeGreaterThan(0);
+      const addon = httpGetJson.getMockImplementation()!;
+      httpGetJson.mockImplementation((rawUrl: unknown) =>
+        String(rawUrl).includes("/meta/") ? Promise.reject(new Error("down")) : addon(rawUrl),
+      );
+      const data = await loadVod(true);
+      expect(data.featured).toEqual(first.featured);
+      vi.setSystemTime(Date.now() + 61_000);
+      const n = httpGetJson.mock.calls.length;
+      await loadVod();
+      expect(httpGetJson.mock.calls.length).toBeGreaterThan(n);
+    });
   });
 
   it("returns an empty, error-free surface when no manifest is configured", async () => {

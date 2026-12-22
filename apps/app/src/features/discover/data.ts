@@ -261,20 +261,31 @@ export function clearSearchCache(): void {
   searchCache.clear();
 }
 
+/** What a search round got: the titles, how many sources it asked and how many
+ * of those failed. A source that isn't set up isn't asked. */
+interface Asked {
+  items: VodItem[];
+  asked: number;
+  failed: number;
+}
+
 /** One page from every search-capable catalog of the filtered type,
  * interleaved and deduped. */
 async function askCatalogs(
   cfg: DiscoverConfig,
   filter: "all" | "movie" | "series",
   query: string,
-): Promise<VodItem[]> {
+): Promise<Asked> {
   const cats = cfg.searchCatalogs.filter(
     (c) => filter === "all" || c.type === filter,
   );
   const conn = cfg.conn;
+  let asked = 0;
+  let failed = 0;
   const pages = await Promise.all(
-    cats.map((c) =>
-      (c.from === "jf"
+    cats.map((c) => {
+      if (c.from || conn) asked++;
+      return (c.from === "jf"
         ? searchJf(c.type, query)
         : c.from === "xt"
           ? searchXt(c.type, query)
@@ -286,10 +297,13 @@ async function askCatalogs(
                     .map(metaPreviewToVod),
               )
             : Promise.resolve([] as VodItem[])
-      ).catch(() => [] as VodItem[]),
-    ),
+      ).catch(() => {
+        failed++;
+        return [] as VodItem[];
+      });
+    }),
   );
-  return interleave(...pages);
+  return { items: interleave(...pages), asked, failed };
 }
 
 /**
@@ -324,9 +338,10 @@ const CINEMETA_CATALOG = "top";
 async function askCinemeta(
   filter: "all" | "movie" | "series",
   query: string,
-): Promise<VodItem[]> {
+): Promise<Asked> {
   const types: ("movie" | "series")[] =
     filter === "all" ? ["movie", "series"] : [filter];
+  let failed = 0;
   const pages = await Promise.all(
     types.map((t) =>
       fetchCatalog(
@@ -338,10 +353,13 @@ async function askCinemeta(
         .then((r) =>
           (r.metas ?? []).filter((m) => m?.id && m?.name).map(metaPreviewToVod),
         )
-        .catch(() => [] as VodItem[]),
+        .catch(() => {
+          failed++;
+          return [] as VodItem[];
+        }),
     ),
   );
-  return interleave(...pages);
+  return { items: interleave(...pages), asked: types.length, failed };
 }
 
 /**
@@ -386,7 +404,12 @@ export async function searchDiscover(
   // that knows its own data. Ranked as ONE list rather than two, so the
   // ordering is global; ties keep the configured catalogs first, because
   // rank is stable and they are interleaved first.
-  let items = rank(interleave(direct, index), query);
+  const asked = direct.asked + index.asked;
+  let failed = direct.failed + index.failed;
+  // Every ask failed: that is not "no results", so say so (the screen's
+  // "Search didn't go through" card, Try Again) and keep nothing.
+  if (asked > 0 && failed === asked) throw new Error("Search failed");
+  let items = rank(interleave(direct.items, index.items), query);
 
   if (items.length < THIN) {
     const wider = broaden(query);
@@ -399,7 +422,8 @@ export async function searchDiscover(
         askCatalogs(cfg, filter, wider),
         askCinemeta(filter, wider),
       ]);
-      const extra = rank(interleave(w1, w2), query, true);
+      failed += w1.failed + w2.failed;
+      const extra = rank(interleave(w1.items, w2.items), query, true);
       items = [...items, ...extra];
     }
   }
@@ -411,6 +435,9 @@ export async function searchDiscover(
     return true;
   });
 
+  // An answer with a source missing is shown, not kept: the next ask, or
+  // Try Again, goes out again instead of repeating it for a minute.
+  if (failed > 0) return out;
   searchCache.set(cacheKey, { at: Date.now(), items: out });
   // Oldest-first eviction: a Map iterates in insertion order, and the
   // newest queries are the ones a typist comes back to.
@@ -529,7 +556,11 @@ export function seedFromStream(
       if (filter !== "all" && type !== filter) continue;
       const catId = row.id.replace(fromJf ? /^jf:/ : /^aio:/, "");
       const cat = cfg.catalogs.find(
-        (c) => c.id === catId && c.type === type && (fromJf ? c.from === "jf" : !c.from),
+        // `aio:<type>/<catalog>` is the form a second use of one id has.
+        (c) =>
+          (c.id === catId || (!fromJf && `${c.type}/${c.id}` === catId)) &&
+          c.type === type &&
+          (fromJf ? c.from === "jf" : !c.from),
       );
       if (!cat) continue; // row's catalog no longer in the manifest
       cursors[catKey(cat)] = items.length;

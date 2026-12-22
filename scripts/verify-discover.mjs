@@ -485,6 +485,61 @@ check("row-cap number is click-to-edit (exact 37 sticks)",
   (await page4.evaluate(() => JSON.parse(localStorage.getItem("blammytv.rowCap") ?? "{}").data)) === 37);
 await page4.close();
 
+// ---- A catalog that errors is not asked again and again. The grid pages on a
+// marker coming into view, and a failed page put the phase back to idle, which
+// made a new observer that fired at once: 278 asks in 5s at the bottom, 598
+// behind the "didn't load" card. Every page past the first fails here (and
+// every genre page), and the asks are counted over a few seconds.
+const page5 = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+await offline(page5);
+await page5.addInitScript(() => {
+  localStorage.setItem("btv:onboarded", "1"); localStorage.setItem("blammytv.whatsNewSeen", JSON.stringify({ v: 1, data: "999.0" }));
+  localStorage.setItem("blammytv.aiostreams", JSON.stringify({ v: 1, data: "http://localhost:8084/manifest.json" }));
+  localStorage.setItem("blammytv.playlists", JSON.stringify({ v: 1, data: [{ kind: "m3u", id: "m1", name: "Test M3U", enabled: true, url: "http://localhost:8082/playlist.m3u" }] }));
+  sessionStorage.setItem("btv:welcome-played", "1");
+});
+let failing = false;
+let pagedAsks = 0;
+await page5.route("**/catalog/**", (route) => {
+  const u = route.request().url();
+  if (failing && /skip=|genre=/.test(u)) {
+    pagedAsks++;
+    return route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+  }
+  return route.fallback();
+});
+await page5.goto("http://localhost:4173/");
+await page5.getByRole("button", { name: "Stream", exact: true }).click();
+await page5.getByRole("button", { name: "Discover", exact: true }).click();
+await page5.waitForFunction(() => document.querySelectorAll(".disc-grid .stream-card").length > 0, null, { timeout: 20_000 });
+failing = true;
+await page5.reload();
+await page5.getByRole("button", { name: "Discover", exact: true }).click().catch(async () => {
+  await page5.getByRole("button", { name: "Stream", exact: true }).click();
+  await page5.getByRole("button", { name: "Discover", exact: true }).click();
+});
+await page5.waitForFunction(() => document.querySelectorAll(".disc-grid .stream-card").length > 0, null, { timeout: 20_000 }).catch(() => {});
+await page5.locator(".discover__sentinel").scrollIntoViewIfNeeded();
+await page5.waitForTimeout(3500);
+const askedAtBottom = pagedAsks;
+check("a grid whose later pages all fail asks a few times, not nonstop",
+  askedAtBottom > 0 && askedAtBottom <= 6, `${askedAtBottom} asks in 3.5s`);
+check("the cards already there stay", (await page5.locator(".disc-grid .stream-card").count()) > 0);
+pagedAsks = 0;
+await page5.locator(".genre-card", { hasText: "Comedy" }).click();
+await page5.waitForTimeout(3500);
+const askedInGenre = pagedAsks;
+check("a genre whose catalogs all fail asks a few times, not nonstop, and keeps its card and button",
+  askedInGenre > 0 && askedInGenre <= 40 &&
+  (await page5.locator('[role="alert"]', { hasText: "didn’t load" }).count()) === 1 &&
+  (await page5.getByRole("button", { name: "Try Again", exact: true }).count()) === 1,
+  `${askedInGenre} asks in 3.5s`);
+pagedAsks = 0;
+await page5.getByRole("button", { name: "Try Again", exact: true }).click();
+await page5.waitForTimeout(800);
+check("Try Again asks again at once", pagedAsks > 0, `${pagedAsks} asks`);
+await page5.close();
+
 // The Aurora easter-egg walk stood here: Settings -> Customize (then) -> the Themes
 // launcher -> spam the Custom swatch x10. All three of those surfaces went to
 // old/themes/ in v0.9.58, so there is no path to the egg to walk any more.

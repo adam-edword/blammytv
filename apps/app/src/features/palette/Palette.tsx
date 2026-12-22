@@ -25,7 +25,7 @@ import { airing } from "../live/mvTile";
 import { loadRecents } from "../live/recents";
 import type { Channel, LiveData, Programme } from "../live/model";
 import { peekVod } from "../stream/source";
-import { loadLists } from "../stream/lists";
+import { loadLists, toItem } from "../stream/lists";
 import type { VodItem } from "../stream/model";
 import type { LiveTab, StreamTab } from "../../app/AppHeader";
 import { lastInputWasKey } from "../live/mvMotion";
@@ -239,7 +239,7 @@ export function Palette({
           .map((id) => byId.get(id))
           .filter((c): c is Channel => !!c)
           .slice(0, 5)
-          .map((c): Row => ({ key: `c:${c.id}`, kind: "channel", label: c.name, channel: c }));
+          .map((c, i): Row => ({ key: `c:${c.id}:${i}`, kind: "channel", label: c.name, channel: c }));
         if (recent.length) out.push({ value: "Recent", items: recent });
       }
       out.push({ value: "Go To", items: places });
@@ -248,7 +248,8 @@ export function Palette({
 
     if (live) {
       const found = searchChannels(live, q, CHANNELS).map(
-        (c): Row => ({ key: `c:${c.id}`, kind: "channel", label: c.name, channel: c }),
+        // A panel can list one channel under two categories: the index keeps the keys apart.
+        (c, i): Row => ({ key: `c:${c.id}:${i}`, kind: "channel", label: c.name, channel: c }),
       );
       if (found.length) out.push({ value: "Channels", items: found });
 
@@ -279,31 +280,20 @@ export function Palette({
       const lists = loadLists();
       for (const l of lists)
         for (const e of l.entries) {
-          saved.add(e.id);
+          saved.add(itemKey(e));
         }
       for (const it of peekVod()?.items.values() ?? []) {
-        if (seen.has(it.id)) continue;
-        seen.add(it.id);
+        if (seen.has(itemKey(it))) continue;
+        seen.add(itemKey(it));
         pool.push(it);
       }
+      // toItem keeps `from`, so a Jellyfin or Xtream title opens against its own server.
       for (const l of lists)
         for (const e of l.entries) {
-          if (seen.has(e.id)) continue;
-          seen.add(e.id);
-          pool.push({
-            id: e.id,
-            title: e.title,
-            kind: e.kind,
-            year: e.year,
-            poster: e.poster,
-            backdrop: e.backdrop,
-            logo: e.logo,
-            rating: e.rating,
-            runtimeMin: e.runtimeMin,
-            genres: [],
-            cast: [],
-            seasons: [],
-          });
+          const it = toItem(e);
+          if (seen.has(itemKey(it))) continue;
+          seen.add(itemKey(it));
+          pool.push(it);
         }
       const top = pool
         .filter((it) => it.title.toLowerCase().includes(q))
@@ -315,7 +305,7 @@ export function Palette({
         .slice(0, TITLES);
       for (const it of top) listed.add(itemKey(it));
       const hits = top.map(
-        (it): Row => ({ key: `t:${it.id}`, kind: "title", label: it.title, item: it, saved: saved.has(it.id) }),
+        (it): Row => ({ key: `t:${itemKey(it)}`, kind: "title", label: it.title, item: it, saved: saved.has(itemKey(it)) }),
       );
       if (hits.length) out.push({ value: "Films and Series", items: hits });
     }
@@ -347,7 +337,7 @@ export function Palette({
     let found = 0;
     if (hasStream && typed.length >= TITLE_MIN) {
       const own = pickTitles(askedItems, listed).map(
-        (it): Row => ({ key: `f:${itemKey(it)}`, kind: "title", label: it.title, item: it, saved: saved.has(it.id) }),
+        (it): Row => ({ key: `f:${itemKey(it)}`, kind: "title", label: it.title, item: it, saved: saved.has(itemKey(it)) }),
       );
       found = own.length;
       out.push({
