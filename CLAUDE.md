@@ -352,6 +352,13 @@ paths and line numbers, then read the few that matter directly. Delegate the
 FINDING, never the quoting: anything that ends up in a changelog, a commit
 message or a doc gets read first-hand before it is written down.
 
+**Always the newest model.** Adam: "always using the latest
+opus/sonnet/haiku". An agent file or an agent call names `opus`, `sonnet` or
+`haiku`, never a version: the plain name moves up when Claude Code updates,
+and a pinned one stays behind. The name can lag a new release by a few days,
+so when one is announced, start an agent and read the model in its
+transcript.
+
 **Bigger changes: Sonnet builds, the main session plans and checks.**
 Adam, v0.11.0: it's cheaper. Anything past a small tweak goes to the
 builder, Sonnet (`.claude/agents/sonnet.md`, on the Sonnet model). A small
